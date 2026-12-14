@@ -56,8 +56,8 @@ jobs:
       - name: Build release APK
         run: |
           flutter build apk --release \
-            --build-name="1.0.${{ github.run_number }}" \
-            --build-number="${{ github.run_number }}"
+            --build-name=1.0.${{ github.run_number }} \
+            --build-number=${{ github.run_number }}
           cp build/app/outputs/flutter-apk/app-release.apk "KalvioSamata-v1.0.${{ github.run_number }}.apk"
 
       - name: Create GitHub Release
@@ -68,6 +68,6 @@ jobs:
           body: |
             Automatiškai sukompiliuota Android APK versija `v1.0.${{ github.run_number }}` iš `main` šakos.
 
-            Skirta tiesioginiam diegimui ir automatiniams atnaujinimams per **Obtainium**.
+            Programėlė automatiškai tikrina ir įdiegia atnaujinimus tiesiai iš GitHub Releases.
           files: KalvioSamata-v1.0.${{ github.run_number }}.apk
           make_latest: true

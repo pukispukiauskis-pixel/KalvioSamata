@@ -11,7 +11,6 @@ Flutter Android programėlė kalviams (`lt.kalviosamata.app`), sukurta su modern
 - **DI Foto** – nuotraukos įkėlimas ir gaminio matmenų (`Plotis (m)`, `Aukštis (m)`) įvedimas.
 - **Dizainas** – 2D drobė su tinkleliu, paruošta ornamentų piešimui.
 
-## Automatinis APK kūrimas (GitHub Actions + Obtainium)
-Kiekvieną kartą įkėlus kodą į `main` šaką, `.github/workflows/build.yml`:
-1. Patikrina ir sukompiliuoja Android diegimo failą (`flutter build apk --release`).
-2. Sukuria naują **GitHub Release** su unikalia versija `v1.0.<run_number>` ir prisega `.apk` failą.
+## Automatinis APK kūrimas ir atnaujinimai iš GitHub
+- Kiekvieną kartą įkėlus kodą į `main` šaką, `.github/workflows/build.yml` sukompiliuoja `.apk` su versija `--build-name=1.0.<run_number> --build-number=<run_number>` ir sukuria atitinkamą GitHub Release (`v1.0.<run_number>`).
+- Programėlė visuose ekranuose viršutinėje juostoje rodo savo versiją (`v1.0.x`), paleidimo metu tyliai tikrina GitHub `releases/latest` ir pasiūlo atsisiųsti bei įdiegti naujausią `.apk` tiesiai iš programėlės.

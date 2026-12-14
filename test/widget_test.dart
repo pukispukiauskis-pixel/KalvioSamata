@@ -3,11 +3,22 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kalvio_samata/main.dart';
 import 'package:kalvio_samata/models/estimate.dart';
 import 'package:kalvio_samata/screens/metalai_screen.dart';
+import 'package:kalvio_samata/services/app_update_service.dart';
+import 'package:kalvio_samata/widgets/update_dialog.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    PackageInfo.setMockInitialValues(
+      appName: 'Kalvio Sąmata',
+      packageName: 'lt.kalviosamata.app',
+      version: '1.0.5',
+      buildNumber: '5',
+      buildSignature: '',
+    );
+    AppUpdateService.currentVersionNotifier.value = '';
   });
 
   test('Estimate calculates weight, waste, galvanizing, and total correctly', () {
@@ -46,32 +57,66 @@ void main() {
       laborCost: 300.0,
     );
 
-    // Base metal: 10m * 2.96 = 29.60 kg, 12m * 1.13 = 13.56 kg => 43.16 kg
     expect(estimate.baseMetalWeightKg, closeTo(43.16, 0.001));
-    // Base cost: 10m * 4.80 = 48.00 €, 12m * 2.20 = 26.40 € => 74.40 €
     expect(estimate.baseMetalCostEur, closeTo(74.40, 0.001));
-
-    // +10% waste
     expect(estimate.totalWeightKg, closeTo(47.476, 0.001));
     expect(estimate.totalMetalCostEur, closeTo(81.84, 0.001));
-
-    // Galvanizing: 47.476 * 1.50 = 71.214 €
     expect(estimate.galvanizingCostEur, closeTo(71.214, 0.001));
-
-    // Final total: 81.84 + 71.214 + 45 + 25 + 300 = 523.054 €
     expect(estimate.finalTotalEur, closeTo(523.054, 0.001));
 
-    // JSON round-trip
     final restored = Estimate.fromJson(estimate.toJson());
     expect(restored.title, estimate.title);
     expect(restored.metals.length, 2);
     expect(restored.finalTotalEur, closeTo(estimate.finalTotalEur, 0.001));
   });
 
-  testWidgets('Renders all 4 navigation tabs and main UI elements', (
+  test('AppUpdateService compares versions and parses GitHub Release JSON', () {
+    expect(
+      AppUpdateService.isNewerVersion(current: 'v1.0.4', latest: 'v1.0.5'),
+      isTrue,
+    );
+    expect(
+      AppUpdateService.isNewerVersion(current: '1.0.9', latest: 'v1.0.10'),
+      isTrue,
+    );
+    expect(
+      AppUpdateService.isNewerVersion(current: 'v1.0.5', latest: 'v1.0.5'),
+      isFalse,
+    );
+    expect(
+      AppUpdateService.isNewerVersion(current: 'v1.0.6', latest: 'v1.0.5'),
+      isFalse,
+    );
+
+    final releaseJson = <String, dynamic>{
+      'tag_name': 'v1.0.5',
+      'body': 'Nauja versija',
+      'assets': [
+        {
+          'name': 'KalvioSamata-v1.0.5.apk',
+          'browser_download_url':
+              'https://github.com/pukispukiauskis-pixel/KalvioSamata/releases/download/v1.0.5/KalvioSamata-v1.0.5.apk',
+        },
+      ],
+    };
+
+    final info = AppUpdateService.parseLatestReleaseJson(releaseJson, 'v1.0.4');
+    expect(info, isNotNull);
+    expect(info!.currentVersion, 'v1.0.4');
+    expect(info.latestVersion, 'v1.0.5');
+    expect(info.apkFileName, 'KalvioSamata-v1.0.5.apk');
+
+    final noUpdate =
+        AppUpdateService.parseLatestReleaseJson(releaseJson, 'v1.0.5');
+    expect(noUpdate, isNull);
+  });
+
+  testWidgets('Renders all 4 navigation tabs and AppBar version badge', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(const KalvioSamataApp());
+    await tester.pumpWidget(
+      const KalvioSamataApp(enableAutoUpdateCheck: false),
+    );
     await tester.pumpAndSettle();
 
     Finder navTab(String label) => find.descendant(
@@ -79,13 +124,15 @@ void main() {
           matching: find.text(label),
         );
 
-    // 1. Sąmata
+    // 1. Sąmata + AppBar version badge
     expect(find.text('Sąmatos skaičiuoklė'), findsOneWidget);
     expect(find.text('+ Nauja sąmata'), findsOneWidget);
+    expect(find.text('v1.0.5'), findsOneWidget);
 
-    // 2. Metalai
+    // 2. Metalai + AppBar version badge
     await tester.tap(navTab('Metalai'));
     await tester.pumpAndSettle();
+    expect(find.text('v1.0.5'), findsOneWidget);
     expect(find.text('60x40x2 vamzdis'), findsOneWidget);
     expect(find.text('40x40x2 vamzdis'), findsOneWidget);
     await tester.scrollUntilVisible(
@@ -98,36 +145,40 @@ void main() {
     );
     expect(find.text('12x12 pilnaviduris strypas'), findsOneWidget);
 
-    // 3. DI Foto
+    // 3. DI Foto + AppBar version badge
     await tester.tap(navTab('DI Foto'));
     await tester.pumpAndSettle();
+    expect(find.text('v1.0.5'), findsOneWidget);
     expect(find.text('Įkelti nuotrauką'), findsOneWidget);
     expect(find.text('Plotis (m)'), findsOneWidget);
     expect(find.text('Aukštis (m)'), findsOneWidget);
 
-    // 4. Dizainas
+    // 4. Dizainas + AppBar version badge
     await tester.tap(navTab('Dizainas'));
     await tester.pumpAndSettle();
+    expect(find.text('v1.0.5'), findsOneWidget);
     expect(find.text('2D drobė · Paruošta ornamentams'), findsOneWidget);
   });
 
   testWidgets('Creates, persists, and displays a new estimate', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(const KalvioSamataApp());
+    await tester.pumpWidget(
+      const KalvioSamataApp(enableAutoUpdateCheck: false),
+    );
     await tester.pumpAndSettle();
 
-    // Open new estimate editor
     await tester.tap(find.text('+ Nauja sąmata'));
     await tester.pumpAndSettle();
 
-    // Enter title
+    // Version badge visible in editor AppBar too
+    expect(find.text('v1.0.5'), findsOneWidget);
+
     await tester.enterText(
       find.widgetWithText(TextField, 'Pavadinimas'),
       'Dvivėriai vartai 4x1.8m',
     );
 
-    // Add a metal from catalog
     await tester.tap(find.text('+ Pridėti metalą'));
     await tester.pumpAndSettle();
 
@@ -142,13 +193,35 @@ void main() {
     await tester.tap(addMetalButton);
     await tester.pumpAndSettle();
 
-    // Save estimate
     await tester.tap(find.text('Išsaugoti sąmatą'));
     await tester.pumpAndSettle();
 
-    // Verify saved estimate appears in Sąmata list with weight (29.60 * 1.1 = 32.56 kg) and total (48 * 1.1 = 52.80 €)
     expect(find.text('Dvivėriai vartai 4x1.8m'), findsOneWidget);
     expect(find.text('32,56 kg'), findsOneWidget);
     expect(find.text('52,80 €'), findsOneWidget);
+  });
+
+  testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: UpdateDialog(
+            updateInfo: UpdateInfo(
+              currentVersion: 'v1.0.4',
+              latestVersion: 'v1.0.5',
+              apkDownloadUrl: 'https://example.com/app.apk',
+              apkFileName: 'KalvioSamata-v1.0.5.apk',
+            ),
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Yra nauja versija!'), findsOneWidget);
+    expect(find.text('Dabartinė: v1.0.4 → Nauja: v1.0.5'), findsOneWidget);
+    expect(find.text('Vėliau'), findsOneWidget);
+    expect(find.text('Atnaujinti dabar'), findsOneWidget);
   });
 }

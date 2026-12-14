@@ -6,6 +6,7 @@ import '../models/metal_item.dart';
 import '../services/estimate_storage.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/app_version_badge.dart';
 
 enum SamataEditorResult { saved, deleted }
 
@@ -219,6 +220,7 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
                 color: Color(0xFFF87171),
               ),
             ),
+          const AppVersionBadge(),
         ],
       ),
       body: SafeArea(

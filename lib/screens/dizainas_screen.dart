@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
+import '../widgets/app_version_badge.dart';
 
 class DizainasScreen extends StatefulWidget {
   const DizainasScreen({super.key});
@@ -34,6 +35,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
             tooltip: 'Centruoti drobę',
             icon: const Icon(Icons.center_focus_strong_outlined),
           ),
+          const AppVersionBadge(),
         ],
       ),
       body: SafeArea(

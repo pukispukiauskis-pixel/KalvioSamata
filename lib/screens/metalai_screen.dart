@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../data/metals_catalog.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/app_version_badge.dart';
 
 class MetalaiScreen extends StatelessWidget {
   const MetalaiScreen({super.key});
@@ -14,6 +15,9 @@ class MetalaiScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Metalai'),
+        actions: const [
+          AppVersionBadge(),
+        ],
       ),
       body: SafeArea(
         child: ListView.separated(

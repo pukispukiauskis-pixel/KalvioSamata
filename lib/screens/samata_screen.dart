@@ -4,6 +4,7 @@ import '../models/estimate.dart';
 import '../services/estimate_storage.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/app_version_badge.dart';
 import 'samata_editor_screen.dart';
 
 class SamataScreen extends StatefulWidget {
@@ -112,6 +113,9 @@ class _SamataScreenState extends State<SamataScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('Kalvio Sąmata'),
+        actions: const [
+          AppVersionBadge(),
+        ],
       ),
       body: SafeArea(
         child: ListView(

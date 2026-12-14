@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
+import '../widgets/app_version_badge.dart';
 
 class DiFotoScreen extends StatefulWidget {
   const DiFotoScreen({super.key});
@@ -50,6 +51,9 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('DI Foto'),
+        actions: const [
+          AppVersionBadge(),
+        ],
       ),
       body: SafeArea(
         child: SingleChildScrollView(

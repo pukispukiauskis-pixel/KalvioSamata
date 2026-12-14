@@ -4,14 +4,21 @@ import 'screens/di_foto_screen.dart';
 import 'screens/dizainas_screen.dart';
 import 'screens/metalai_screen.dart';
 import 'screens/samata_screen.dart';
+import 'services/app_update_service.dart';
 import 'theme/app_theme.dart';
+import 'widgets/update_dialog.dart';
 
 void main() {
   runApp(const KalvioSamataApp());
 }
 
 class KalvioSamataApp extends StatelessWidget {
-  const KalvioSamataApp({super.key});
+  const KalvioSamataApp({
+    super.key,
+    this.enableAutoUpdateCheck = true,
+  });
+
+  final bool enableAutoUpdateCheck;
 
   @override
   Widget build(BuildContext context) {
@@ -21,13 +28,18 @@ class KalvioSamataApp extends StatelessWidget {
       theme: AppTheme.darkTheme,
       darkTheme: AppTheme.darkTheme,
       themeMode: ThemeMode.dark,
-      home: const HomeShell(),
+      home: HomeShell(enableAutoUpdateCheck: enableAutoUpdateCheck),
     );
   }
 }
 
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
+  const HomeShell({
+    super.key,
+    this.enableAutoUpdateCheck = true,
+  });
+
+  final bool enableAutoUpdateCheck;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -42,6 +54,24 @@ class _HomeShellState extends State<HomeShell> {
     DiFotoScreen(),
     DizainasScreen(),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    _initVersionAndUpdates();
+  }
+
+  Future<void> _initVersionAndUpdates() async {
+    await AppUpdateService.loadCurrentVersion();
+    if (!widget.enableAutoUpdateCheck || !mounted) {
+      return;
+    }
+
+    final update = await AppUpdateService.checkForUpdate();
+    if (update != null && mounted) {
+      await showUpdateDialog(context, update);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
