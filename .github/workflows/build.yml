@@ -38,7 +38,7 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
-      - name: Sync Android Gradle wrapper and toolchain
+      - name: Sync Android Gradle wrapper and root toolchain
         run: |
           flutter create --platforms=android --org lt.kalviosamata --project-name app /tmp/flutter_scaffold
           cp /tmp/flutter_scaffold/android/gradlew android/gradlew
@@ -49,9 +49,13 @@ jobs:
           cp /tmp/flutter_scaffold/android/settings.gradle.kts android/settings.gradle.kts
           cp /tmp/flutter_scaffold/android/build.gradle.kts android/build.gradle.kts
           cp /tmp/flutter_scaffold/android/gradle.properties android/gradle.properties
-          cp /tmp/flutter_scaffold/android/app/build.gradle.kts android/app/build.gradle.kts
           chmod +x android/gradlew
           rm -rf /tmp/flutter_scaffold
+
+      - name: Verify signing keystore exists
+        run: |
+          test -f android/app/kalvio_key.jks
+          echo "Signing keystore android/app/kalvio_key.jks found."
 
       - name: Build release APK
         run: |
@@ -60,13 +64,19 @@ jobs:
             --build-number=${{ github.run_number }}
           cp build/app/outputs/flutter-apk/app-release.apk "KalvioSamata-v1.0.${{ github.run_number }}.apk"
 
+      - name: Verify APK signature matches kalvio_key.jks
+        run: |
+          CERT_OUT=$(keytool -printcert -jarfile "KalvioSamata-v1.0.${{ github.run_number }}.apk")
+          echo "$CERT_OUT"
+          echo "$CERT_OUT" | grep -q "EB:3D:9F:58:8A:49:F0:5E:3B:25:5B:C7:BC:40:85:1D:00:3D:12:5A:79:5E:97:FA:20:CC:AF:1C:0C:59:11:E5"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Kalvio Sąmata v1.0.${{ github.run_number }}
           body: |
-            Automatiškai sukompiliuota Android APK versija `v1.0.${{ github.run_number }}` iš `main` šakos.
+            Automatiškai sukompiliuota ir nuolatiniu raktu (`kalvio_key.jks`) pasirašyta Android APK versija `v1.0.${{ github.run_number }}` iš `main` šakos.
 
             Programėlė automatiškai tikrina ir įdiegia atnaujinimus tiesiai iš GitHub Releases.
           files: KalvioSamata-v1.0.${{ github.run_number }}.apk

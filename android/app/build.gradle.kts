@@ -1,7 +1,6 @@
 plugins {
     id("com.android.application")
-    id("kotlin-android")
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    // The Flutter Gradle Plugin must be applied after the Android Gradle plugin.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
@@ -15,10 +14,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
-    }
-
     defaultConfig {
         applicationId = "lt.kalviosamata.app"
         minSdk = flutter.minSdkVersion
@@ -27,11 +22,18 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            storeFile = file("kalvio_key.jks")
+            storePassword = "kalviosamata2026"
+            keyAlias = "kalvio_samata"
+            keyPassword = "kalviosamata2026"
+        }
+    }
+
     buildTypes {
         release {
-            // Signing with the debug keys for now so `flutter build apk --release`
-            // produces an immediately installable APK for testing and Obtainium.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }

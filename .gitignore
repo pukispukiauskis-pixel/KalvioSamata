@@ -41,6 +41,7 @@ android/app/release
 android/key.properties
 *.jks
 *.keystore
+!android/app/kalvio_key.jks
 
 # Symbolication related
 app.*.symbols
