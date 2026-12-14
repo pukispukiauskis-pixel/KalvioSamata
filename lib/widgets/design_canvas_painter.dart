@@ -3,20 +3,85 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../models/design_config.dart';
+import '../models/ornament.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import 'ornament_painter.dart';
+
+/// Shared world (meters) <-> canvas (pixels) projection used by both
+/// [DesignCanvasPainter] and interactive hit-testing in [DizainasScreen].
+class DesignCanvasTransform {
+  const DesignCanvasTransform({
+    required this.scale,
+    required this.originX,
+    required this.baseY,
+  });
+
+  final double scale;
+  final double originX;
+  final double baseY;
+
+  static const double padLeft = 56.0;
+  static const double padRight = 32.0;
+  static const double padTop = 44.0;
+  static const double padBottom = 56.0;
+
+  factory DesignCanvasTransform.fromSize(Size size, DesignConfig config) {
+    final availW = math.max(40.0, size.width - padLeft - padRight);
+    final availH = math.max(40.0, size.height - padTop - padBottom);
+
+    final totalW = math.max(config.totalStructureWidthMeters, 0.5);
+    // Reserve fixed headroom when arch is active so dragging the arch handle
+    // moves 1:1 with the finger without the whole gate rescaling mid-drag.
+    final refH = math.max(
+      config.heightMeters + config.maxArchHeadroomMeters,
+      0.5,
+    );
+
+    final scale = math.min(availW / totalW, availH / refH);
+    final drawW = totalW * scale;
+    final drawH = refH * scale;
+
+    final originX = padLeft + (availW - drawW) / 2.0;
+    final baseY = padTop + (availH + drawH) / 2.0;
+
+    return DesignCanvasTransform(
+      scale: scale,
+      originX: originX,
+      baseY: baseY,
+    );
+  }
+
+  Offset toCanvas(double xMeters, double yMeters) {
+    return Offset(originX + xMeters * scale, baseY - yMeters * scale);
+  }
+
+  Offset toWorld(Offset canvasPoint) {
+    return Offset(
+      (canvasPoint.dx - originX) / scale,
+      (baseY - canvasPoint.dy) / scale,
+    );
+  }
+}
 
 class DesignCanvasPainter extends CustomPainter {
   const DesignCanvasPainter({
     required this.config,
     required this.summary,
+    this.ornaments = const [],
+    this.selectedOrnamentId,
+    this.isDraggingArch = false,
   });
 
   final DesignConfig config;
   final DesignSummary summary;
+  final List<PlacedOrnament> ornaments;
+  final String? selectedOrnamentId;
+  final bool isDraggingArch;
 
   static const double _minorGridPx = 22.0;
   static const int _majorGridStep = 5;
+  static const double rotateHandleOffsetPx = 28.0;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -26,45 +91,42 @@ class DesignCanvasPainter extends CustomPainter {
 
     _drawGrid(canvas, size);
 
-    // Reserve padding for CAD dimension arrows & labels
-    const double padLeft = 58.0;
-    const double padRight = 32.0;
-    const double padTop = 34.0;
-    const double padBottom = 52.0;
+    final transform = DesignCanvasTransform.fromSize(size, config);
 
-    final availW = math.max(40.0, size.width - padLeft - padRight);
-    final availH = math.max(40.0, size.height - padTop - padBottom);
-
-    final maxGeomH = math.max(config.heightMeters, 0.5);
-    final maxGeomW = math.max(config.widthMeters, 0.5);
-
-    final scale = math.min(availW / maxGeomW, availH / maxGeomH);
-    final drawW = maxGeomW * scale;
-    final drawH = maxGeomH * scale;
-
-    final originX = padLeft + (availW - drawW) / 2.0;
-    final baseY = padTop + (availH + drawH) / 2.0;
-
-    Offset toCanvas(double xMeters, double yMeters) {
-      return Offset(originX + xMeters * scale, baseY - yMeters * scale);
-    }
-
-    // 1. Subtle fill inside the gate/fence silhouette so it stands out from grid
-    _drawSilhouetteFill(canvas, toCanvas);
+    // 1. Subtle silhouette fill
+    _drawSilhouetteFill(canvas, transform);
 
     // 2. Vertical infill bars
-    _drawVerticalBars(canvas, toCanvas, scale);
+    _drawVerticalBars(canvas, transform);
 
-    // 3. Outer metallic frame (single span or two leaves)
-    _drawFrames(canvas, toCanvas, scale);
+    // 3. Outer metallic frame (double gate, sliding gate with tail, or single span)
+    _drawFrames(canvas, transform);
 
-    // 4. Center split indicator for double gate
+    // 4. Center split line for double gate
     if (config.template.hasTwoLeaves) {
-      _drawCenterSplitLine(canvas, toCanvas);
+      _drawCenterSplitLine(canvas, transform);
     }
 
-    // 5. CAD Dimension lines and labels
-    _drawDimensions(canvas, toCanvas, scale);
+    // 5. Placed vector ornaments (constant metal stroke width!)
+    _drawOrnaments(canvas, transform);
+
+    // 6. CAD dimension arrows & labels
+    _drawDimensions(canvas, transform);
+
+    // 7. Interactive arch / concave drag handle on top center
+    if (config.topShape != TopShape.straight) {
+      _drawArchHandle(canvas, transform);
+    }
+
+    // 8. Selection bounding box + resize & rotate handles for selected ornament
+    if (selectedOrnamentId != null) {
+      for (final ornament in ornaments) {
+        if (ornament.id == selectedOrnamentId) {
+          _drawOrnamentSelectionOverlay(canvas, transform, ornament);
+          break;
+        }
+      }
+    }
   }
 
   void _drawGrid(Canvas canvas, Size size) {
@@ -97,32 +159,50 @@ class DesignCanvasPainter extends CustomPainter {
     }
   }
 
-  void _drawSilhouetteFill(
-    Canvas canvas,
-    Offset Function(double x, double y) toCanvas,
-  ) {
+  void _drawSilhouetteFill(Canvas canvas, DesignCanvasTransform transform) {
     final fillPaint = Paint()
       ..color = const Color(0x14CBD5E1)
       ..style = PaintingStyle.fill;
 
     if (config.template.hasTwoLeaves) {
       final halfGap = DesignConfig.doubleGateCenterGapMeters / 2.0;
-      _fillSpan(canvas, toCanvas, 0.0, config.widthMeters / 2.0 - halfGap, fillPaint);
+      _fillSpan(canvas, transform, 0.0, config.widthMeters / 2.0 - halfGap, fillPaint);
       _fillSpan(
         canvas,
-        toCanvas,
+        transform,
         config.widthMeters / 2.0 + halfGap,
         config.widthMeters,
         fillPaint,
       );
+    } else if (config.template.isSlidingGate) {
+      _fillSpan(canvas, transform, 0.0, config.widthMeters, fillPaint);
+      // Subtle fill inside triangular counterweight tail
+      final tailPath = Path();
+      final p0 = transform.toCanvas(config.widthMeters, 0.0);
+      final p1 = transform.toCanvas(
+        config.widthMeters,
+        config.topHeightAt(config.widthMeters),
+      );
+      final p2 = transform.toCanvas(config.totalStructureWidthMeters, 0.0);
+      tailPath
+        ..moveTo(p0.dx, p0.dy)
+        ..lineTo(p1.dx, p1.dy)
+        ..lineTo(p2.dx, p2.dy)
+        ..close();
+      canvas.drawPath(
+        tailPath,
+        Paint()
+          ..color = const Color(0x0ECBD5E1)
+          ..style = PaintingStyle.fill,
+      );
     } else {
-      _fillSpan(canvas, toCanvas, 0.0, config.widthMeters, fillPaint);
+      _fillSpan(canvas, transform, 0.0, config.widthMeters, fillPaint);
     }
   }
 
   void _fillSpan(
     Canvas canvas,
-    Offset Function(double x, double y) toCanvas,
+    DesignCanvasTransform transform,
     double startX,
     double endX,
     Paint paint,
@@ -130,56 +210,47 @@ class DesignCanvasPainter extends CustomPainter {
     if (endX <= startX) {
       return;
     }
-    final path = _buildLeafPath(toCanvas, startX, endX);
-    canvas.drawPath(path, paint);
+    canvas.drawPath(_buildLeafPath(transform, startX, endX), paint);
   }
 
   Path _buildLeafPath(
-    Offset Function(double x, double y) toCanvas,
+    DesignCanvasTransform transform,
     double startX,
     double endX,
   ) {
-    const int samples = 36;
+    const int samples = 40;
     final path = Path();
-    final bl = toCanvas(startX, 0.0);
+    final bl = transform.toCanvas(startX, 0.0);
     path.moveTo(bl.dx, bl.dy);
 
     for (int i = 0; i <= samples; i++) {
       final x = startX + (endX - startX) * (i / samples);
-      final p = toCanvas(x, config.topHeightAt(x));
-      path.lineTo(p.dx, p.dy);
+      final pt = transform.toCanvas(x, config.topHeightAt(x));
+      path.lineTo(pt.dx, pt.dy);
     }
 
-    final br = toCanvas(endX, 0.0);
+    final br = transform.toCanvas(endX, 0.0);
     path.lineTo(br.dx, br.dy);
     path.close();
     return path;
   }
 
-  void _drawVerticalBars(
-    Canvas canvas,
-    Offset Function(double x, double y) toCanvas,
-    double scale,
-  ) {
-    final barStroke = (0.014 * scale).clamp(1.4, 3.4);
+  void _drawVerticalBars(Canvas canvas, DesignCanvasTransform transform) {
+    final barStroke = (0.014 * transform.scale).clamp(1.4, 3.4);
     final barPaint = Paint()
       ..color = const Color(0xFFD1D9E6)
       ..strokeWidth = barStroke
       ..strokeCap = StrokeCap.butt;
 
     for (final bar in summary.verticalBars) {
-      final p1 = toCanvas(bar.xMeters, bar.bottomY);
-      final p2 = toCanvas(bar.xMeters, bar.topY);
+      final p1 = transform.toCanvas(bar.xMeters, bar.bottomY);
+      final p2 = transform.toCanvas(bar.xMeters, bar.topY);
       canvas.drawLine(p1, p2, barPaint);
     }
   }
 
-  void _drawFrames(
-    Canvas canvas,
-    Offset Function(double x, double y) toCanvas,
-    double scale,
-  ) {
-    final frameStroke = (0.042 * scale).clamp(3.0, 7.0);
+  void _drawFrames(Canvas canvas, DesignCanvasTransform transform) {
+    final frameStroke = (0.042 * transform.scale).clamp(3.0, 6.8);
 
     final outerFramePaint = Paint()
       ..color = const Color(0xFF94A3B8)
@@ -190,14 +261,14 @@ class DesignCanvasPainter extends CustomPainter {
     final innerHighlightPaint = Paint()
       ..color = const Color(0xFFE2E8F0)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = math.max(1.0, frameStroke * 0.35)
+      ..strokeWidth = math.max(1.0, frameStroke * 0.34)
       ..strokeJoin = StrokeJoin.miter;
 
     void drawLeaf(double startX, double endX) {
       if (endX <= startX) {
         return;
       }
-      final path = _buildLeafPath(toCanvas, startX, endX);
+      final path = _buildLeafPath(transform, startX, endX);
       canvas.drawPath(path, outerFramePaint);
       canvas.drawPath(path, innerHighlightPaint);
     }
@@ -206,11 +277,62 @@ class DesignCanvasPainter extends CustomPainter {
       final halfGap = DesignConfig.doubleGateCenterGapMeters / 2.0;
       drawLeaf(0.0, config.widthMeters / 2.0 - halfGap);
       drawLeaf(config.widthMeters / 2.0 + halfGap, config.widthMeters);
+    } else if (config.template.isSlidingGate) {
+      // Main opening leaf
+      drawLeaf(0.0, config.widthMeters);
+
+      // Triangular counterweight tail frame
+      final w = config.widthMeters;
+      final totalW = config.totalStructureWidthMeters;
+      final rightH = config.topHeightAt(w);
+
+      final tailTop = transform.toCanvas(w, rightH);
+      final tailEnd = transform.toCanvas(totalW, 0.0);
+      final tailMidX = w + config.tailLengthMeters * 0.5;
+      final tailMidTop = transform.toCanvas(tailMidX, rightH * 0.5);
+      final tailMidBot = transform.toCanvas(tailMidX, 0.0);
+
+      // Diagonal top brace + mid vertical strut
+      canvas.drawLine(tailTop, tailEnd, outerFramePaint);
+      canvas.drawLine(tailTop, tailEnd, innerHighlightPaint);
+      canvas.drawLine(tailMidBot, tailMidTop, outerFramePaint);
+      canvas.drawLine(tailMidBot, tailMidTop, innerHighlightPaint);
+
+      // Thick bottom cantilever C-rail running across the ENTIRE length (opening + tail)
+      final railStroke = (0.075 * transform.scale).clamp(5.2, 10.5);
+      final railStart = transform.toCanvas(0.0, 0.0);
+      final railEnd = transform.toCanvas(totalW, 0.0);
+
+      canvas.drawLine(
+        railStart,
+        railEnd,
+        Paint()
+          ..color = const Color(0xFF64748B)
+          ..strokeWidth = railStroke
+          ..strokeCap = StrokeCap.square,
+      );
+      canvas.drawLine(
+        railStart,
+        railEnd,
+        Paint()
+          ..color = AppColors.accent
+          ..strokeWidth = math.max(1.8, railStroke * 0.28)
+          ..strokeCap = StrokeCap.square,
+      );
+
+      // Two cantilever roller carriages underneath the counterweight tail
+      final roller1 = transform.toCanvas(w + config.tailLengthMeters * 0.22, -0.045);
+      final roller2 = transform.toCanvas(w + config.tailLengthMeters * 0.80, -0.045);
+      final rollerPaint = Paint()
+        ..color = AppColors.accent
+        ..style = PaintingStyle.fill;
+      final rollerRadius = (0.032 * transform.scale).clamp(2.6, 5.0);
+      canvas.drawCircle(roller1, rollerRadius, rollerPaint);
+      canvas.drawCircle(roller2, rollerRadius, rollerPaint);
     } else {
       drawLeaf(0.0, config.widthMeters);
     }
 
-    // Accent top handrail slightly for balcony railing
     if (config.template == DesignTemplate.balconyRailing) {
       final railPaint = Paint()
         ..color = AppColors.accent
@@ -222,24 +344,21 @@ class DesignCanvasPainter extends CustomPainter {
       const samples = 36;
       for (int i = 0; i <= samples; i++) {
         final x = config.widthMeters * (i / samples);
-        final p = toCanvas(x, config.topHeightAt(x));
+        final pt = transform.toCanvas(x, config.topHeightAt(x));
         if (i == 0) {
-          railPath.moveTo(p.dx, p.dy);
+          railPath.moveTo(pt.dx, pt.dy);
         } else {
-          railPath.lineTo(p.dx, p.dy);
+          railPath.lineTo(pt.dx, pt.dy);
         }
       }
       canvas.drawPath(railPath, railPaint);
     }
   }
 
-  void _drawCenterSplitLine(
-    Canvas canvas,
-    Offset Function(double x, double y) toCanvas,
-  ) {
+  void _drawCenterSplitLine(Canvas canvas, DesignCanvasTransform transform) {
     final cx = config.widthMeters / 2.0;
-    final top = toCanvas(cx, config.topHeightAt(cx) + 0.08);
-    final bottom = toCanvas(cx, -0.06);
+    final top = transform.toCanvas(cx, config.topHeightAt(cx) + 0.08);
+    final bottom = transform.toCanvas(cx, -0.06);
 
     final dashPaint = Paint()
       ..color = AppColors.accent
@@ -255,11 +374,191 @@ class DesignCanvasPainter extends CustomPainter {
     }
   }
 
-  void _drawDimensions(
+  void _drawOrnaments(Canvas canvas, DesignCanvasTransform transform) {
+    // Constant forged metal stroke width — NEVER scaled by ornament width/height!
+    final metalStroke = (0.016 * transform.scale).clamp(1.8, 3.6);
+
+    for (final ornament in ornaments) {
+      final isSelected = ornament.id == selectedOrnamentId;
+      final center = transform.toCanvas(
+        ornament.centerXMeters,
+        ornament.centerYMeters,
+      );
+      final wPx = ornament.widthMeters * transform.scale;
+      final hPx = ornament.heightMeters * transform.scale;
+
+      canvas.save();
+      canvas.translate(center.dx, center.dy);
+      canvas.rotate(ornament.rotationRadians);
+
+      final path = buildOrnamentPath(
+        ornament.type,
+        wPx,
+        hPx,
+        flippedX: ornament.flippedX,
+      );
+
+      final paint = Paint()
+        ..color = isSelected ? AppColors.accent : const Color(0xFFF1F5F9)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = metalStroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+
+      canvas.drawPath(path, paint);
+      canvas.restore();
+    }
+  }
+
+  void _drawOrnamentSelectionOverlay(
     Canvas canvas,
-    Offset Function(double x, double y) toCanvas,
-    double scale,
+    DesignCanvasTransform transform,
+    PlacedOrnament ornament,
   ) {
+    final center = transform.toCanvas(
+      ornament.centerXMeters,
+      ornament.centerYMeters,
+    );
+    final hw = (ornament.widthMeters * transform.scale) / 2.0;
+    final hh = (ornament.heightMeters * transform.scale) / 2.0;
+
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(ornament.rotationRadians);
+
+    // Bounding rectangle
+    final boxRect = Rect.fromLTRB(-hw, -hh, hw, hh);
+    canvas.drawRect(
+      boxRect,
+      Paint()
+        ..color = const Color(0xCCF59E0B)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4,
+    );
+
+    // Rotation stem & handle above top edge
+    final topMid = Offset(0, -hh);
+    final rotCenter = Offset(0, -hh - rotateHandleOffsetPx);
+    canvas.drawLine(
+      topMid,
+      rotCenter,
+      Paint()
+        ..color = AppColors.accent
+        ..strokeWidth = 1.5,
+    );
+    canvas.drawCircle(
+      rotCenter,
+      9.0,
+      Paint()..color = AppColors.accent,
+    );
+    canvas.drawCircle(
+      rotCenter,
+      9.0,
+      Paint()
+        ..color = const Color(0xFF111317)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8,
+    );
+    // Small circular arc inside rotate handle
+    canvas.drawArc(
+      Rect.fromCircle(center: rotCenter, radius: 4.3),
+      -math.pi * 0.75,
+      math.pi * 1.45,
+      false,
+      Paint()
+        ..color = const Color(0xFF111317)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // 4 Corner handles (proportional / free resize) + 4 side handles (width/height stretch)
+    final handleFill = Paint()..color = AppColors.accent;
+    final handleBorder = Paint()
+      ..color = const Color(0xFF111317)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.6;
+
+    final corners = [
+      Offset(-hw, -hh),
+      Offset(hw, -hh),
+      Offset(hw, hh),
+      Offset(-hw, hh),
+    ];
+    for (final pt in corners) {
+      canvas.drawCircle(pt, 6.0, handleFill);
+      canvas.drawCircle(pt, 6.0, handleBorder);
+    }
+
+    final sides = [
+      Offset(0, -hh),
+      Offset(hw, 0),
+      Offset(0, hh),
+      Offset(-hw, 0),
+    ];
+    for (final pt in sides) {
+      final rect = Rect.fromCenter(center: pt, width: 10.0, height: 10.0);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(3)),
+        Paint()..color = const Color(0xFFF3F4F6),
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, const Radius.circular(3)),
+        handleBorder,
+      );
+    }
+
+    canvas.restore();
+  }
+
+  void _drawArchHandle(Canvas canvas, DesignCanvasTransform transform) {
+    final cx = config.widthMeters / 2.0;
+    final cy = summary.centerHeightMeters;
+    final pt = transform.toCanvas(cx, cy);
+
+    // Outer glow ring
+    canvas.drawCircle(
+      pt,
+      isDraggingArch ? 16.0 : 13.0,
+      Paint()..color = const Color(0x4DF59E0B),
+    );
+    // Main handle circle
+    canvas.drawCircle(
+      pt,
+      9.5,
+      Paint()..color = AppColors.accent,
+    );
+    canvas.drawCircle(
+      pt,
+      9.5,
+      Paint()
+        ..color = const Color(0xFF111317)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0,
+    );
+
+    // Up/down arrows inside handle
+    final iconPaint = Paint()
+      ..color = const Color(0xFF111317)
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(pt.dx, pt.dy - 4.2), Offset(pt.dx, pt.dy + 4.2), iconPaint);
+    canvas.drawLine(Offset(pt.dx - 2.6, pt.dy - 1.8), Offset(pt.dx, pt.dy - 4.2), iconPaint);
+    canvas.drawLine(Offset(pt.dx + 2.6, pt.dy - 1.8), Offset(pt.dx, pt.dy - 4.2), iconPaint);
+    canvas.drawLine(Offset(pt.dx - 2.6, pt.dy + 1.8), Offset(pt.dx, pt.dy + 4.2), iconPaint);
+    canvas.drawLine(Offset(pt.dx + 2.6, pt.dy + 1.8), Offset(pt.dx, pt.dy + 4.2), iconPaint);
+
+    // Live arch offset cm badge right above the handle
+    final deltaCm = ((summary.centerHeightMeters - summary.edgeHeightMeters) * 100).round();
+    final sign = deltaCm >= 0 ? '+' : '';
+    _drawLabel(
+      canvas,
+      '$sign$deltaCm cm (${formatDecimal(summary.centerHeightMeters)} m)',
+      Offset(pt.dx, pt.dy - 21),
+    );
+  }
+
+  void _drawDimensions(Canvas canvas, DesignCanvasTransform transform) {
     final dimLinePaint = Paint()
       ..color = AppColors.accent
       ..strokeWidth = 1.2;
@@ -268,40 +567,87 @@ class DesignCanvasPainter extends CustomPainter {
       ..color = const Color(0x80F59E0B)
       ..strokeWidth = 0.9;
 
-    // Bottom width dimension
-    final leftBottom = toCanvas(0.0, 0.0);
-    final rightBottom = toCanvas(config.widthMeters, 0.0);
-    final dimY = leftBottom.dy + 24.0;
+    final leftBottom = transform.toCanvas(0.0, 0.0);
+    final openRightBottom = transform.toCanvas(config.widthMeters, 0.0);
+    final dimY = leftBottom.dy + 26.0;
 
-    canvas.drawLine(
-      Offset(leftBottom.dx, leftBottom.dy + 5),
-      Offset(leftBottom.dx, dimY + 5),
-      extLinePaint,
-    );
-    canvas.drawLine(
-      Offset(rightBottom.dx, rightBottom.dy + 5),
-      Offset(rightBottom.dx, dimY + 5),
-      extLinePaint,
-    );
-    _drawArrowLine(
-      canvas,
-      Offset(leftBottom.dx, dimY),
-      Offset(rightBottom.dx, dimY),
-      dimLinePaint,
-    );
+    if (config.template.isSlidingGate) {
+      final tailEndBottom = transform.toCanvas(
+        config.totalStructureWidthMeters,
+        0.0,
+      );
 
-    final widthLabel = config.template.hasTwoLeaves
-        ? '${formatDecimal(config.widthMeters)} m (${formatDecimal(config.widthMeters / 2)} + ${formatDecimal(config.widthMeters / 2)})'
-        : '${formatDecimal(config.widthMeters)} m';
-    _drawLabel(
-      canvas,
-      widthLabel,
-      Offset((leftBottom.dx + rightBottom.dx) / 2.0, dimY + 13),
-    );
+      // Opening width segment
+      canvas.drawLine(
+        Offset(leftBottom.dx, leftBottom.dy + 6),
+        Offset(leftBottom.dx, dimY + 5),
+        extLinePaint,
+      );
+      canvas.drawLine(
+        Offset(openRightBottom.dx, openRightBottom.dy + 6),
+        Offset(openRightBottom.dx, dimY + 5),
+        extLinePaint,
+      );
+      canvas.drawLine(
+        Offset(tailEndBottom.dx, tailEndBottom.dy + 6),
+        Offset(tailEndBottom.dx, dimY + 5),
+        extLinePaint,
+      );
+
+      _drawArrowLine(
+        canvas,
+        Offset(leftBottom.dx, dimY),
+        Offset(openRightBottom.dx, dimY),
+        dimLinePaint,
+      );
+      _drawArrowLine(
+        canvas,
+        Offset(openRightBottom.dx, dimY),
+        Offset(tailEndBottom.dx, dimY),
+        dimLinePaint,
+      );
+
+      _drawLabel(
+        canvas,
+        '${formatDecimal(config.widthMeters)} m',
+        Offset((leftBottom.dx + openRightBottom.dx) / 2.0, dimY + 13),
+      );
+      _drawLabel(
+        canvas,
+        '+${formatDecimal(config.tailLengthMeters)} m',
+        Offset((openRightBottom.dx + tailEndBottom.dx) / 2.0, dimY + 13),
+      );
+    } else {
+      canvas.drawLine(
+        Offset(leftBottom.dx, leftBottom.dy + 5),
+        Offset(leftBottom.dx, dimY + 5),
+        extLinePaint,
+      );
+      canvas.drawLine(
+        Offset(openRightBottom.dx, openRightBottom.dy + 5),
+        Offset(openRightBottom.dx, dimY + 5),
+        extLinePaint,
+      );
+      _drawArrowLine(
+        canvas,
+        Offset(leftBottom.dx, dimY),
+        Offset(openRightBottom.dx, dimY),
+        dimLinePaint,
+      );
+
+      final widthLabel = config.template.hasTwoLeaves
+          ? '${formatDecimal(config.widthMeters)} m (${formatDecimal(config.widthMeters / 2)} + ${formatDecimal(config.widthMeters / 2)})'
+          : '${formatDecimal(config.widthMeters)} m';
+      _drawLabel(
+        canvas,
+        widthLabel,
+        Offset((leftBottom.dx + openRightBottom.dx) / 2.0, dimY + 13),
+      );
+    }
 
     // Left height dimension
     final leftHeight = summary.edgeHeightMeters;
-    final leftTop = toCanvas(0.0, leftHeight);
+    final leftTop = transform.toCanvas(0.0, leftHeight);
     final dimX = leftBottom.dx - 24.0;
 
     canvas.drawLine(
@@ -326,19 +672,6 @@ class DesignCanvasPainter extends CustomPainter {
       '${formatDecimal(leftHeight)} m',
       Offset(dimX - 14, (leftBottom.dy + leftTop.dy) / 2.0),
     );
-
-    // If arched or concave, also label center height at the top center
-    if ((summary.centerHeightMeters - summary.edgeHeightMeters).abs() > 0.01) {
-      final centerTop = toCanvas(
-        config.widthMeters / 2.0,
-        summary.centerHeightMeters,
-      );
-      _drawLabel(
-        canvas,
-        'H vid.: ${formatDecimal(summary.centerHeightMeters)} m',
-        Offset(centerTop.dx, centerTop.dy - 14),
-      );
-    }
   }
 
   void _drawArrowLine(
@@ -387,7 +720,7 @@ class DesignCanvasPainter extends CustomPainter {
         text: text,
         style: const TextStyle(
           color: AppColors.accent,
-          fontSize: 11.5,
+          fontSize: 11.0,
           fontWeight: FontWeight.w700,
         ),
       ),
@@ -415,7 +748,7 @@ class DesignCanvasPainter extends CustomPainter {
         text: text,
         style: const TextStyle(
           color: AppColors.accent,
-          fontSize: 11.5,
+          fontSize: 11.0,
           fontWeight: FontWeight.w700,
         ),
       ),
@@ -443,10 +776,6 @@ class DesignCanvasPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant DesignCanvasPainter oldDelegate) {
-    return oldDelegate.config.template != config.template ||
-        oldDelegate.config.widthMeters != config.widthMeters ||
-        oldDelegate.config.heightMeters != config.heightMeters ||
-        oldDelegate.config.barSpacingCm != config.barSpacingCm ||
-        oldDelegate.config.topShape != config.topShape;
+    return true;
   }
 }

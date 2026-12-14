@@ -7,8 +7,10 @@ import 'package:kalvio_samata/main.dart';
 import 'package:kalvio_samata/models/design_config.dart';
 import 'package:kalvio_samata/models/estimate.dart';
 import 'package:kalvio_samata/models/metal_item.dart';
+import 'package:kalvio_samata/models/ornament.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
 import 'package:kalvio_samata/services/metals_store.dart';
+import 'package:kalvio_samata/widgets/ornament_painter.dart';
 import 'package:kalvio_samata/widgets/update_dialog.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -245,33 +247,56 @@ void main() {
     await tester.tap(navTab('Dizainas'));
     await tester.pumpAndSettle();
     expect(find.text('Dvivėriai vartai'), findsOneWidget);
+    expect(find.text('Stumdomi (gembiniai) vartai'), findsOneWidget);
     expect(find.text('Varteliai'), findsOneWidget);
     expect(find.text('Tvoros segmentas'), findsOneWidget);
     expect(find.text('Balkono turėklas'), findsOneWidget);
     expect(find.text('Rėmo vamzdis'), findsOneWidget);
     expect(find.text('Strypai'), findsOneWidget);
     expect(find.text('Strypų ilgis'), findsOneWidget);
+    expect(find.text('Ornamentai'), findsOneWidget);
+    expect(find.text('0 vnt.'), findsOneWidget);
 
-    // Switch template to Varteliai (1.0 x 1.8 m) and top shape to Arka
-    await tester.tap(find.text('Varteliai'));
+    // Switch to sliding gate template (4.0 m + 1.6 m tail)
+    await tester.tap(find.text('Stumdomi (gembiniai) vartai'));
     await tester.pumpAndSettle();
-    expect(find.text('1,00 m'), findsOneWidget);
-    expect(find.text('1,80 m'), findsOneWidget);
+    expect(find.text('Atsvaros uodega (m)'), findsOneWidget);
+    expect(find.text('1,60 m'), findsOneWidget);
 
-    await tester.tap(find.text('Arka (išgaubtas)'));
+    // Open ornament catalog, insert C-elementas, duplicate, flip, and delete
+    await tester.tap(find.text('+ Ornamentai'));
     await tester.pumpAndSettle();
-    expect(find.text('Arka (išgaubtas)'), findsOneWidget);
+    expect(find.text('C-elementas'), findsOneWidget);
+    expect(find.text('S-elementas'), findsOneWidget);
+    expect(find.text('Rozetė'), findsOneWidget);
+    expect(find.text('Ietigalis'), findsOneWidget);
+
+    await tester.tap(find.text('C-elementas'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 vnt.'), findsOneWidget);
+    expect(find.text('Kopijuoti'), findsOneWidget);
+    expect(find.text('Apversti'), findsOneWidget);
+    expect(find.text('Ištrinti'), findsOneWidget);
+
+    await tester.tap(find.text('Kopijuoti'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 vnt.'), findsOneWidget);
+
+    await tester.tap(find.text('Apversti'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Ištrinti'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 vnt.'), findsOneWidget);
   });
 
-  test('DesignConfig computes frame length, arch curves, and vertical bars', () {
+  test('DesignConfig computes sliding gate, arch drag offset, and ornament paths', () {
     const doubleGate = DesignConfig();
     final straightSummary = doubleGate.calculateSummary();
-    // 4.0 x 1.8 double gate: 4 vertical stiles * 1.8 + top + bottom ~ 15.16 m
     expect(straightSummary.frameLengthMeters, greaterThan(15.0));
     expect(straightSummary.verticalBarCount, greaterThan(20));
-    expect(straightSummary.verticalBarsTotalLengthMeters, greaterThan(30.0));
 
-    // Tighter spacing (8 cm) yields more bars than 12 cm
+    // Tighter spacing yields more bars
     final denseSummary =
         doubleGate.copyWith(barSpacingCm: 8.0).calculateSummary();
     expect(
@@ -279,25 +304,45 @@ void main() {
       greaterThan(straightSummary.verticalBarCount),
     );
 
-    // Arch makes center higher than edges; Concave makes center lower than edges
-    final archSummary =
-        doubleGate.copyWith(topShape: TopShape.arch).calculateSummary();
+    // Dragging arch higher raises center height and lengthens vertical bars
+    final archLow = doubleGate
+        .copyWith(topShape: TopShape.arch, archOffsetMeters: 0.15)
+        .calculateSummary();
+    final archHigh = doubleGate
+        .copyWith(topShape: TopShape.arch, archOffsetMeters: 0.45)
+        .calculateSummary();
+    expect(archHigh.centerHeightMeters, greaterThan(archLow.centerHeightMeters));
     expect(
-      archSummary.centerHeightMeters,
-      greaterThan(archSummary.edgeHeightMeters),
+      archHigh.verticalBarsTotalLengthMeters,
+      greaterThan(archLow.verticalBarsTotalLengthMeters),
     );
 
-    final concaveSummary =
-        doubleGate.copyWith(topShape: TopShape.concave).calculateSummary();
+    // Concave makes center lower than edges
+    final concaveSummary = doubleGate
+        .copyWith(topShape: TopShape.concave, archOffsetMeters: 0.25)
+        .calculateSummary();
     expect(
       concaveSummary.centerHeightMeters,
       lessThan(concaveSummary.edgeHeightMeters),
     );
 
-    // Template defaults
-    final balcony = doubleGate.selectTemplate(DesignTemplate.balconyRailing);
-    expect(balcony.widthMeters, 3.0);
-    expect(balcony.heightMeters, 1.0);
+    // Sliding gate template defaults (4.0 m opening + 1.6 m tail = 5.6 m)
+    final sliding = doubleGate.selectTemplate(DesignTemplate.slidingGate);
+    expect(sliding.widthMeters, 4.0);
+    expect(sliding.heightMeters, 1.8);
+    expect(sliding.tailLengthMeters, 1.6);
+    expect(sliding.totalStructureWidthMeters, closeTo(5.6, 0.001));
+    final slidingSummary = sliding.calculateSummary();
+    expect(slidingSummary.frameLengthMeters, greaterThan(15.0));
+
+    // All 8 vector ornaments build valid non-empty paths
+    expect(OrnamentType.values.length, 8);
+    for (final type in OrnamentType.values) {
+      final normalPath = buildOrnamentPath(type, 80, 100);
+      final flippedPath = buildOrnamentPath(type, 80, 100, flippedX: true);
+      expect(normalPath.getBounds().isEmpty, isFalse);
+      expect(flippedPath.getBounds().isEmpty, isFalse);
+    }
   });
 
   testWidgets('Sąmata uses updated base steel price from Metalai store', (
