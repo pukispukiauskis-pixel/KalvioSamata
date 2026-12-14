@@ -22,6 +22,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('60x40x2 vamzdis'), findsOneWidget);
     expect(find.text('40x40x2 vamzdis'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('12x12 pilnaviduris strypas'),
+      200,
+      scrollable: find.descendant(
+        of: find.byType(ListView),
+        matching: find.byType(Scrollable),
+      ),
+    );
     expect(find.text('12x12 pilnaviduris strypas'), findsOneWidget);
 
     // 3. DI Foto
