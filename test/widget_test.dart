@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kalvio_samata/data/metals_catalog.dart';
 import 'package:kalvio_samata/main.dart';
+import 'package:kalvio_samata/models/design_config.dart';
 import 'package:kalvio_samata/models/estimate.dart';
 import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
@@ -243,7 +244,60 @@ void main() {
     // 4. Dizainas
     await tester.tap(navTab('Dizainas'));
     await tester.pumpAndSettle();
-    expect(find.text('2D drobė · Paruošta ornamentams'), findsOneWidget);
+    expect(find.text('Dvivėriai vartai'), findsOneWidget);
+    expect(find.text('Varteliai'), findsOneWidget);
+    expect(find.text('Tvoros segmentas'), findsOneWidget);
+    expect(find.text('Balkono turėklas'), findsOneWidget);
+    expect(find.text('Rėmo vamzdis'), findsOneWidget);
+    expect(find.text('Strypai'), findsOneWidget);
+    expect(find.text('Strypų ilgis'), findsOneWidget);
+
+    // Switch template to Varteliai (1.0 x 1.8 m) and top shape to Arka
+    await tester.tap(find.text('Varteliai'));
+    await tester.pumpAndSettle();
+    expect(find.text('1,00 m'), findsOneWidget);
+    expect(find.text('1,80 m'), findsOneWidget);
+
+    await tester.tap(find.text('Arka (išgaubtas)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Arka (išgaubtas)'), findsOneWidget);
+  });
+
+  test('DesignConfig computes frame length, arch curves, and vertical bars', () {
+    const doubleGate = DesignConfig();
+    final straightSummary = doubleGate.calculateSummary();
+    // 4.0 x 1.8 double gate: 4 vertical stiles * 1.8 + top + bottom ~ 15.16 m
+    expect(straightSummary.frameLengthMeters, greaterThan(15.0));
+    expect(straightSummary.verticalBarCount, greaterThan(20));
+    expect(straightSummary.verticalBarsTotalLengthMeters, greaterThan(30.0));
+
+    // Tighter spacing (8 cm) yields more bars than 12 cm
+    final denseSummary =
+        doubleGate.copyWith(barSpacingCm: 8.0).calculateSummary();
+    expect(
+      denseSummary.verticalBarCount,
+      greaterThan(straightSummary.verticalBarCount),
+    );
+
+    // Arch makes center higher than edges; Concave makes center lower than edges
+    final archSummary =
+        doubleGate.copyWith(topShape: TopShape.arch).calculateSummary();
+    expect(
+      archSummary.centerHeightMeters,
+      greaterThan(archSummary.edgeHeightMeters),
+    );
+
+    final concaveSummary =
+        doubleGate.copyWith(topShape: TopShape.concave).calculateSummary();
+    expect(
+      concaveSummary.centerHeightMeters,
+      lessThan(concaveSummary.edgeHeightMeters),
+    );
+
+    // Template defaults
+    final balcony = doubleGate.selectTemplate(DesignTemplate.balconyRailing);
+    expect(balcony.widthMeters, 3.0);
+    expect(balcony.heightMeters, 1.0);
   });
 
   testWidgets('Sąmata uses updated base steel price from Metalai store', (

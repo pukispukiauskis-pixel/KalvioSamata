@@ -12,7 +12,7 @@ Flutter Android programėlė kalviams (`lt.kalviosamata.app`), sukurta su modern
   - Kiekvienam įrašui rodoma tiek vieneto kaina (`€/m`, `€/m²`, `€/vnt.`), tiek kaina už kilogramą (`€/kg | svoris`).
   - Galimybė redaguoti bet kurį įrašą (perjungti „Pagal kg“ / „Fiksuota kaina“, keisti svorį, kainą, pavadinimą, ištrinti) ir pridėti naujus savo įrašus; visi pakeitimai išsaugomi telefone.
 - **DI Foto** – nuotraukos įkėlimas ir gaminio matmenų (`Plotis (m)`, `Aukštis (m)`) įvedimas.
-- **Dizainas** – 2D drobė su tinkleliu, paruošta ornamentų piešimui.
+- **Dizainas** – interaktyvi 2D brėžinių lenta su priartinimu, 4 gaminio šablonais („Dvivėriai vartai“, „Varteliai“, „Tvoros segmentas“, „Balkono turėklas“), realaus laiko matmenų, tarpo tarp strypų ir viršaus formos („Tiesus“, „Arka (išgaubtas)“, „Įgaubtas“) valdymu bei gyva rėmo ir strypų suvestine.
 
 ## Automatinis APK kūrimas ir atnaujinimai iš GitHub
 - Kiekvieną kartą įkėlus kodą į `main` šaką, `.github/workflows/build.yml` sukompiliuoja `.apk` su versija `--build-name=1.0.<run_number> --build-number=<run_number>` ir sukuria atitinkamą GitHub Release (`v1.0.<run_number>`).
