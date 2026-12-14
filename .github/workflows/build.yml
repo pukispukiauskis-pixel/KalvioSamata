@@ -38,17 +38,20 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
-      - name: Ensure Android Gradle Wrapper
+      - name: Sync Android Gradle wrapper and toolchain
         run: |
-          if [ ! -f android/gradlew ] || [ ! -f android/gradle/wrapper/gradle-wrapper.jar ]; then
-            flutter create --platforms=android /tmp/flutter_scaffold
-            cp /tmp/flutter_scaffold/android/gradlew android/gradlew
-            cp /tmp/flutter_scaffold/android/gradlew.bat android/gradlew.bat
-            mkdir -p android/gradle/wrapper
-            cp /tmp/flutter_scaffold/android/gradle/wrapper/gradle-wrapper.jar android/gradle/wrapper/gradle-wrapper.jar
-            chmod +x android/gradlew
-            rm -rf /tmp/flutter_scaffold
-          fi
+          flutter create --platforms=android --org lt.kalviosamata --project-name app /tmp/flutter_scaffold
+          cp /tmp/flutter_scaffold/android/gradlew android/gradlew
+          cp /tmp/flutter_scaffold/android/gradlew.bat android/gradlew.bat
+          mkdir -p android/gradle/wrapper
+          cp /tmp/flutter_scaffold/android/gradle/wrapper/gradle-wrapper.jar android/gradle/wrapper/gradle-wrapper.jar
+          cp /tmp/flutter_scaffold/android/gradle/wrapper/gradle-wrapper.properties android/gradle/wrapper/gradle-wrapper.properties
+          cp /tmp/flutter_scaffold/android/settings.gradle.kts android/settings.gradle.kts
+          cp /tmp/flutter_scaffold/android/build.gradle.kts android/build.gradle.kts
+          cp /tmp/flutter_scaffold/android/gradle.properties android/gradle.properties
+          cp /tmp/flutter_scaffold/android/app/build.gradle.kts android/app/build.gradle.kts
+          chmod +x android/gradlew
+          rm -rf /tmp/flutter_scaffold
 
       - name: Build release APK
         run: |
