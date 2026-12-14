@@ -1,20 +1,27 @@
+import 'metal_item.dart';
+
 enum QuantityUnit {
   meters,
+  squareMeters,
   pieces;
 
   String get label => switch (this) {
         QuantityUnit.meters => 'Metrais (m)',
+        QuantityUnit.squareMeters => 'Kvadratiniais metrais (m²)',
         QuantityUnit.pieces => 'Vienetais (vnt.)',
       };
 
   String get shortLabel => switch (this) {
         QuantityUnit.meters => 'm',
+        QuantityUnit.squareMeters => 'm²',
         QuantityUnit.pieces => 'vnt.',
       };
 
   static QuantityUnit fromName(String? value) {
-    if (value == QuantityUnit.pieces.name) {
-      return QuantityUnit.pieces;
+    for (final unit in QuantityUnit.values) {
+      if (unit.name == value) {
+        return unit;
+      }
     }
     return QuantityUnit.meters;
   }
@@ -25,35 +32,41 @@ class EstimateMetalLine {
     required this.id,
     required this.metalId,
     required this.metalName,
-    required this.weightKgPerMeter,
-    required this.priceEurPerMeter,
+    required this.weightPerUnit,
+    required this.pricePerUnit,
     required this.unit,
     required this.quantity,
+    this.metalUnit = MetalUnit.meter,
     this.pieceLengthMeters = 6.0,
   });
 
   final String id;
   final String metalId;
   final String metalName;
-  final double weightKgPerMeter;
-  final double priceEurPerMeter;
+  final MetalUnit metalUnit;
+  final double weightPerUnit;
+  final double pricePerUnit;
   final QuantityUnit unit;
   final double quantity;
   final double pieceLengthMeters;
 
-  double get totalMeters =>
-      unit == QuantityUnit.meters ? quantity : quantity * pieceLengthMeters;
+  bool get isMeterItemCountedInPieces =>
+      metalUnit == MetalUnit.meter && unit == QuantityUnit.pieces;
 
-  double get weightKg => totalMeters * weightKgPerMeter;
+  double get effectiveUnits =>
+      isMeterItemCountedInPieces ? quantity * pieceLengthMeters : quantity;
 
-  double get costEur => totalMeters * priceEurPerMeter;
+  double get weightKg => effectiveUnits * weightPerUnit;
+
+  double get costEur => effectiveUnits * pricePerUnit;
 
   EstimateMetalLine copyWith({
     String? id,
     String? metalId,
     String? metalName,
-    double? weightKgPerMeter,
-    double? priceEurPerMeter,
+    MetalUnit? metalUnit,
+    double? weightPerUnit,
+    double? pricePerUnit,
     QuantityUnit? unit,
     double? quantity,
     double? pieceLengthMeters,
@@ -62,8 +75,9 @@ class EstimateMetalLine {
       id: id ?? this.id,
       metalId: metalId ?? this.metalId,
       metalName: metalName ?? this.metalName,
-      weightKgPerMeter: weightKgPerMeter ?? this.weightKgPerMeter,
-      priceEurPerMeter: priceEurPerMeter ?? this.priceEurPerMeter,
+      metalUnit: metalUnit ?? this.metalUnit,
+      weightPerUnit: weightPerUnit ?? this.weightPerUnit,
+      pricePerUnit: pricePerUnit ?? this.pricePerUnit,
       unit: unit ?? this.unit,
       quantity: quantity ?? this.quantity,
       pieceLengthMeters: pieceLengthMeters ?? this.pieceLengthMeters,
@@ -75,8 +89,9 @@ class EstimateMetalLine {
       'id': id,
       'metalId': metalId,
       'metalName': metalName,
-      'weightKgPerMeter': weightKgPerMeter,
-      'priceEurPerMeter': priceEurPerMeter,
+      'metalUnit': metalUnit.name,
+      'weightPerUnit': weightPerUnit,
+      'pricePerUnit': pricePerUnit,
       'unit': unit.name,
       'quantity': quantity,
       'pieceLengthMeters': pieceLengthMeters,
@@ -84,13 +99,26 @@ class EstimateMetalLine {
   }
 
   factory EstimateMetalLine.fromJson(Map<String, dynamic> json) {
+    final unit = QuantityUnit.fromName(json['unit'] as String?);
+    final rawMetalUnit = json['metalUnit'] as String?;
+    final metalUnit = rawMetalUnit != null
+        ? MetalUnit.fromName(rawMetalUnit)
+        : (unit == QuantityUnit.squareMeters
+            ? MetalUnit.squareMeter
+            : MetalUnit.meter);
+
     return EstimateMetalLine(
       id: (json['id'] as String?) ?? '',
       metalId: (json['metalId'] as String?) ?? '',
       metalName: (json['metalName'] as String?) ?? '',
-      weightKgPerMeter: (json['weightKgPerMeter'] as num?)?.toDouble() ?? 0.0,
-      priceEurPerMeter: (json['priceEurPerMeter'] as num?)?.toDouble() ?? 0.0,
-      unit: QuantityUnit.fromName(json['unit'] as String?),
+      metalUnit: metalUnit,
+      weightPerUnit: (json['weightPerUnit'] as num?)?.toDouble() ??
+          (json['weightKgPerMeter'] as num?)?.toDouble() ??
+          0.0,
+      pricePerUnit: (json['pricePerUnit'] as num?)?.toDouble() ??
+          (json['priceEurPerMeter'] as num?)?.toDouble() ??
+          0.0,
+      unit: unit,
       quantity: (json['quantity'] as num?)?.toDouble() ?? 0.0,
       pieceLengthMeters:
           (json['pieceLengthMeters'] as num?)?.toDouble() ?? 6.0,

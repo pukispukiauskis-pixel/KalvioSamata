@@ -5,6 +5,7 @@ import 'screens/dizainas_screen.dart';
 import 'screens/metalai_screen.dart';
 import 'screens/samata_screen.dart';
 import 'services/app_update_service.dart';
+import 'services/metals_store.dart';
 import 'theme/app_theme.dart';
 import 'widgets/update_dialog.dart';
 
@@ -62,7 +63,10 @@ class _HomeShellState extends State<HomeShell> {
   }
 
   Future<void> _initVersionAndUpdates() async {
-    await AppUpdateService.loadCurrentVersion();
+    await Future.wait([
+      MetalsStore.instance.ensureLoaded(),
+      AppUpdateService.loadCurrentVersion(),
+    ]);
     if (!widget.enableAutoUpdateCheck || !mounted) {
       return;
     }

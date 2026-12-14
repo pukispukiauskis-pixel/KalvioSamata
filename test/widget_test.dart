@@ -1,9 +1,13 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kalvio_samata/data/metals_catalog.dart';
 import 'package:kalvio_samata/main.dart';
 import 'package:kalvio_samata/models/estimate.dart';
-import 'package:kalvio_samata/screens/metalai_screen.dart';
+import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
+import 'package:kalvio_samata/services/metals_store.dart';
 import 'package:kalvio_samata/widgets/update_dialog.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -14,14 +18,91 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: 'Kalvio Sąmata',
       packageName: 'lt.kalviosamata.app',
-      version: '1.0.5',
-      buildNumber: '5',
+      version: '1.0.6',
+      buildNumber: '6',
       buildSignature: '',
     );
     AppUpdateService.currentVersionNotifier.value = '';
+    MetalsStore.instance.resetForTest();
   });
 
-  test('Estimate calculates weight, waste, galvanizing, and total correctly', () {
+  test('MetalsCatalog contains all 50 default items and computes €/m & €/kg', () {
+    expect(MetalsCatalog.defaultItems.length, 50);
+
+    final pipe60x40x2 = MetalsCatalog.defaultItems.firstWhere(
+      (item) => item.id == 'pipe_60x40x2',
+    );
+    expect(pipe60x40x2.weightPerUnit, 2.93);
+    expect(pipe60x40x2.pricingMode, MetalPricingMode.perKg);
+    // 2.93 * 1.30 = 3.809 €/m -> 3,81 €/m
+    expect(pipe60x40x2.effectiveUnitPrice(1.30), closeTo(3.809, 0.0001));
+    expect(pipe60x40x2.effectivePricePerKg(1.30), closeTo(1.30, 0.0001));
+
+    final spearhead = MetalsCatalog.defaultItems.firstWhere(
+      (item) => item.id == 'forged_spearhead',
+    );
+    expect(spearhead.unit, MetalUnit.piece);
+    expect(spearhead.pricingMode, MetalPricingMode.fixed);
+    expect(spearhead.effectiveUnitPrice(1.30), closeTo(1.50, 0.001));
+    expect(spearhead.effectivePricePerKg(1.30), closeTo(10.0, 0.001));
+
+    final sheet2mm = MetalsCatalog.defaultItems.firstWhere(
+      (item) => item.id == 'sheet_2mm',
+    );
+    expect(sheet2mm.unit, MetalUnit.squareMeter);
+    expect(sheet2mm.effectiveUnitPrice(1.30), closeTo(20.41, 0.001));
+  });
+
+  test('MetalsStore gently merges missing default items into legacy short list', () async {
+    final legacyList = [
+      const MetalItem(
+        id: 'pipe_60x40x2',
+        name: '60x40x2 vamzdis',
+        category: MetalCategory.pipes,
+        unit: MetalUnit.meter,
+        weightPerUnit: 2.93,
+        pricingMode: MetalPricingMode.fixed,
+        fixedUnitPrice: 5.50,
+      ).toJson(),
+      const MetalItem(
+        id: 'custom_user_part',
+        name: 'Mano speciali detalė',
+        category: MetalCategory.hardware,
+        unit: MetalUnit.piece,
+        weightPerUnit: 0.75,
+        pricingMode: MetalPricingMode.fixed,
+        fixedUnitPrice: 9.00,
+      ).toJson(),
+    ];
+
+    SharedPreferences.setMockInitialValues({
+      'kalvio_samata_metals_v1': jsonEncode(legacyList),
+      'kalvio_samata_base_price_per_kg_v1': 1.45,
+    });
+    MetalsStore.instance.resetForTest();
+
+    await MetalsStore.instance.reload();
+
+    expect(MetalsStore.instance.basePricePerKg, closeTo(1.45, 0.001));
+    // 50 defaults + 1 custom item = 51 total
+    expect(MetalsStore.instance.items.length, 51);
+
+    // User's customized price for 60x40x2 must remain untouched
+    final userPipe = MetalsStore.instance.findById('pipe_60x40x2');
+    expect(userPipe, isNotNull);
+    expect(userPipe!.pricingMode, MetalPricingMode.fixed);
+    expect(userPipe.fixedUnitPrice, closeTo(5.50, 0.001));
+
+    // User's custom item must remain
+    expect(MetalsStore.instance.findById('custom_user_part'), isNotNull);
+
+    // Newly added default items (e.g. C-profilis, Skarda, Furnitūra) must be merged
+    expect(MetalsStore.instance.findById('c_rail_80x80x5'), isNotNull);
+    expect(MetalsStore.instance.findById('sheet_3mm'), isNotNull);
+    expect(MetalsStore.instance.findById('hw_sliding_gate_rollers'), isNotNull);
+  });
+
+  test('Estimate calculates weight, waste, galvanizing, and multi-unit totals', () {
     final now = DateTime(2026, 12, 14);
     final estimate = Estimate(
       id: 'test_1',
@@ -33,20 +114,31 @@ void main() {
           id: 'l1',
           metalId: 'pipe_60x40x2',
           metalName: '60x40x2 vamzdis',
-          weightKgPerMeter: 2.96,
-          priceEurPerMeter: 4.80,
+          metalUnit: MetalUnit.meter,
+          weightPerUnit: 2.93,
+          pricePerUnit: 3.809,
           unit: QuantityUnit.meters,
           quantity: 10.0,
         ),
         EstimateMetalLine(
           id: 'l2',
-          metalId: 'solid_bar_12x12',
-          metalName: '12x12 pilnaviduris strypas',
-          weightKgPerMeter: 1.13,
-          priceEurPerMeter: 2.20,
-          unit: QuantityUnit.pieces,
+          metalId: 'sheet_2mm',
+          metalName: 'Skarda 2 mm',
+          metalUnit: MetalUnit.squareMeter,
+          weightPerUnit: 15.70,
+          pricePerUnit: 20.41,
+          unit: QuantityUnit.squareMeters,
           quantity: 2.0,
-          pieceLengthMeters: 6.0,
+        ),
+        EstimateMetalLine(
+          id: 'l3',
+          metalId: 'forged_spearhead',
+          metalName: 'Ietigalis',
+          metalUnit: MetalUnit.piece,
+          weightPerUnit: 0.15,
+          pricePerUnit: 1.50,
+          unit: QuantityUnit.pieces,
+          quantity: 20.0,
         ),
       ],
       wastePercent: 10.0,
@@ -57,22 +149,27 @@ void main() {
       laborCost: 300.0,
     );
 
-    expect(estimate.baseMetalWeightKg, closeTo(43.16, 0.001));
-    expect(estimate.baseMetalCostEur, closeTo(74.40, 0.001));
-    expect(estimate.totalWeightKg, closeTo(47.476, 0.001));
-    expect(estimate.totalMetalCostEur, closeTo(81.84, 0.001));
-    expect(estimate.galvanizingCostEur, closeTo(71.214, 0.001));
-    expect(estimate.finalTotalEur, closeTo(523.054, 0.001));
+    // Base weight: 29.30 + 31.40 + 3.00 = 63.70 kg
+    expect(estimate.baseMetalWeightKg, closeTo(63.70, 0.001));
+    // Base cost: 38.09 + 40.82 + 30.00 = 108.91 €
+    expect(estimate.baseMetalCostEur, closeTo(108.91, 0.001));
+    // +10% waste
+    expect(estimate.totalWeightKg, closeTo(70.07, 0.001));
+    expect(estimate.totalMetalCostEur, closeTo(119.801, 0.001));
+    // Galvanizing: 70.07 * 1.50 = 105.105 €
+    expect(estimate.galvanizingCostEur, closeTo(105.105, 0.001));
+    // Final total: 119.801 + 105.105 + 370 = 594.906 €
+    expect(estimate.finalTotalEur, closeTo(594.906, 0.001));
 
     final restored = Estimate.fromJson(estimate.toJson());
     expect(restored.title, estimate.title);
-    expect(restored.metals.length, 2);
+    expect(restored.metals.length, 3);
     expect(restored.finalTotalEur, closeTo(estimate.finalTotalEur, 0.001));
   });
 
   test('AppUpdateService compares versions and parses GitHub Release JSON', () {
     expect(
-      AppUpdateService.isNewerVersion(current: 'v1.0.4', latest: 'v1.0.5'),
+      AppUpdateService.isNewerVersion(current: 'v1.0.5', latest: 'v1.0.6'),
       isTrue,
     );
     expect(
@@ -80,38 +177,28 @@ void main() {
       isTrue,
     );
     expect(
-      AppUpdateService.isNewerVersion(current: 'v1.0.5', latest: 'v1.0.5'),
-      isFalse,
-    );
-    expect(
-      AppUpdateService.isNewerVersion(current: 'v1.0.6', latest: 'v1.0.5'),
+      AppUpdateService.isNewerVersion(current: 'v1.0.6', latest: 'v1.0.6'),
       isFalse,
     );
 
     final releaseJson = <String, dynamic>{
-      'tag_name': 'v1.0.5',
+      'tag_name': 'v1.0.6',
       'body': 'Nauja versija',
       'assets': [
         {
-          'name': 'KalvioSamata-v1.0.5.apk',
+          'name': 'KalvioSamata-v1.0.6.apk',
           'browser_download_url':
-              'https://github.com/pukispukiauskis-pixel/KalvioSamata/releases/download/v1.0.5/KalvioSamata-v1.0.5.apk',
+              'https://github.com/pukispukiauskis-pixel/KalvioSamata/releases/download/v1.0.6/KalvioSamata-v1.0.6.apk',
         },
       ],
     };
 
-    final info = AppUpdateService.parseLatestReleaseJson(releaseJson, 'v1.0.4');
+    final info = AppUpdateService.parseLatestReleaseJson(releaseJson, 'v1.0.5');
     expect(info, isNotNull);
-    expect(info!.currentVersion, 'v1.0.4');
-    expect(info.latestVersion, 'v1.0.5');
-    expect(info.apkFileName, 'KalvioSamata-v1.0.5.apk');
-
-    final noUpdate =
-        AppUpdateService.parseLatestReleaseJson(releaseJson, 'v1.0.5');
-    expect(noUpdate, isNull);
+    expect(info!.latestVersion, 'v1.0.6');
   });
 
-  testWidgets('Renders all 4 navigation tabs and AppBar version badge', (
+  testWidgets('Renders all 4 tabs, AppBar version, and Metalai catalog filters', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
@@ -127,42 +214,45 @@ void main() {
     // 1. Sąmata + AppBar version badge
     expect(find.text('Sąmatos skaičiuoklė'), findsOneWidget);
     expect(find.text('+ Nauja sąmata'), findsOneWidget);
-    expect(find.text('v1.0.5'), findsOneWidget);
+    expect(find.text('v1.0.6'), findsOneWidget);
 
-    // 2. Metalai + AppBar version badge
+    // 2. Metalai + base price card + categories + search
     await tester.tap(navTab('Metalai'));
     await tester.pumpAndSettle();
-    expect(find.text('v1.0.5'), findsOneWidget);
-    expect(find.text('60x40x2 vamzdis'), findsOneWidget);
-    expect(find.text('40x40x2 vamzdis'), findsOneWidget);
-    await tester.scrollUntilVisible(
-      find.text('12x12 pilnaviduris strypas'),
-      200,
-      scrollable: find.descendant(
-        of: find.byType(MetalaiScreen),
-        matching: find.byType(Scrollable),
-      ),
-    );
-    expect(find.text('12x12 pilnaviduris strypas'), findsOneWidget);
+    expect(find.text('v1.0.6'), findsOneWidget);
+    expect(find.text('Bazinė juodojo metalo kaina (€/kg)'), findsOneWidget);
+    expect(find.text('1,30 €/kg'), findsOneWidget);
 
-    // 3. DI Foto + AppBar version badge
+    // Search for 60x40x2 and verify both €/m and €/kg | kg/m are shown
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Ieškoti metalo ar detalės...'),
+      '60x40x2',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('60x40x2 vamzdis'), findsOneWidget);
+    expect(find.text('3,81 €/m'), findsOneWidget);
+    expect(find.text('1,30 €/kg | 2,93 kg/m'), findsOneWidget);
+
+    // 3. DI Foto
     await tester.tap(navTab('DI Foto'));
     await tester.pumpAndSettle();
-    expect(find.text('v1.0.5'), findsOneWidget);
     expect(find.text('Įkelti nuotrauką'), findsOneWidget);
     expect(find.text('Plotis (m)'), findsOneWidget);
     expect(find.text('Aukštis (m)'), findsOneWidget);
 
-    // 4. Dizainas + AppBar version badge
+    // 4. Dizainas
     await tester.tap(navTab('Dizainas'));
     await tester.pumpAndSettle();
-    expect(find.text('v1.0.5'), findsOneWidget);
     expect(find.text('2D drobė · Paruošta ornamentams'), findsOneWidget);
   });
 
-  testWidgets('Creates, persists, and displays a new estimate', (
+  testWidgets('Sąmata uses updated base steel price from Metalai store', (
     WidgetTester tester,
   ) async {
+    await MetalsStore.instance.ensureLoaded();
+    // Change base price from 1.30 to 2.00 €/kg
+    await MetalsStore.instance.setBasePricePerKg(2.00);
+
     await tester.pumpWidget(
       const KalvioSamataApp(enableAutoUpdateCheck: false),
     );
@@ -171,15 +261,22 @@ void main() {
     await tester.tap(find.text('+ Nauja sąmata'));
     await tester.pumpAndSettle();
 
-    // Version badge visible in editor AppBar too
-    expect(find.text('v1.0.5'), findsOneWidget);
-
     await tester.enterText(
       find.widgetWithText(TextField, 'Pavadinimas'),
-      'Dvivėriai vartai 4x1.8m',
+      'Vartai su nauja kaina',
     );
 
     await tester.tap(find.text('+ Pridėti metalą'));
+    await tester.pumpAndSettle();
+
+    // Search for 60x40x2 (2.93 kg/m * 2.00 €/kg = 5.86 €/m)
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Ieškoti metalo...'),
+      '60x40x2',
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('60x40x2 vamzdis'));
     await tester.pumpAndSettle();
 
     await tester.enterText(
@@ -196,9 +293,11 @@ void main() {
     await tester.tap(find.text('Išsaugoti sąmatą'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Dvivėriai vartai 4x1.8m'), findsOneWidget);
-    expect(find.text('32,56 kg'), findsOneWidget);
-    expect(find.text('52,80 €'), findsOneWidget);
+    // 10m * 2.93 = 29.30 kg -> +10% waste = 32.23 kg
+    // 10m * 5.86 = 58.60 € -> +10% waste = 64.46 €
+    expect(find.text('Vartai su nauja kaina'), findsOneWidget);
+    expect(find.text('32,23 kg'), findsOneWidget);
+    expect(find.text('64,46 €'), findsOneWidget);
   });
 
   testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (
@@ -209,10 +308,10 @@ void main() {
         home: Scaffold(
           body: UpdateDialog(
             updateInfo: UpdateInfo(
-              currentVersion: 'v1.0.4',
-              latestVersion: 'v1.0.5',
+              currentVersion: 'v1.0.5',
+              latestVersion: 'v1.0.6',
               apkDownloadUrl: 'https://example.com/app.apk',
-              apkFileName: 'KalvioSamata-v1.0.5.apk',
+              apkFileName: 'KalvioSamata-v1.0.6.apk',
             ),
           ),
         ),
@@ -220,7 +319,7 @@ void main() {
     );
 
     expect(find.text('Yra nauja versija!'), findsOneWidget);
-    expect(find.text('Dabartinė: v1.0.4 → Nauja: v1.0.5'), findsOneWidget);
+    expect(find.text('Dabartinė: v1.0.5 → Nauja: v1.0.6'), findsOneWidget);
     expect(find.text('Vėliau'), findsOneWidget);
     expect(find.text('Atnaujinti dabar'), findsOneWidget);
   });

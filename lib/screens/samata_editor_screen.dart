@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 
-import '../data/metals_catalog.dart';
 import '../models/estimate.dart';
 import '../models/metal_item.dart';
 import '../services/estimate_storage.dart';
+import '../services/metals_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_version_badge.dart';
@@ -24,6 +24,7 @@ class SamataEditorScreen extends StatefulWidget {
 
 class _SamataEditorScreenState extends State<SamataEditorScreen> {
   final EstimateStorage _storage = EstimateStorage();
+  final MetalsStore _metalsStore = MetalsStore.instance;
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _wasteController = TextEditingController();
   final TextEditingController _galvanizingPriceController =
@@ -41,6 +42,7 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
   @override
   void initState() {
     super.initState();
+    _metalsStore.ensureLoaded();
     final existing = widget.initialEstimate;
     if (existing != null) {
       _titleController.text = existing.title;
@@ -77,6 +79,44 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
     super.dispose();
   }
 
+  bool _hasOutdatedCatalogPrices() {
+    for (final line in _metals) {
+      final catalogItem = _metalsStore.findById(line.metalId);
+      if (catalogItem == null) {
+        continue;
+      }
+      final currentPrice = _metalsStore.unitPriceOf(catalogItem);
+      if ((currentPrice - line.pricePerUnit).abs() > 0.005 ||
+          (catalogItem.weightPerUnit - line.weightPerUnit).abs() > 0.001) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _refreshLinesFromCatalog() {
+    setState(() {
+      _metals = _metals.map((line) {
+        final catalogItem = _metalsStore.findById(line.metalId);
+        if (catalogItem == null) {
+          return line;
+        }
+        return line.copyWith(
+          metalName: catalogItem.name,
+          metalUnit: catalogItem.unit,
+          weightPerUnit: catalogItem.weightPerUnit,
+          pricePerUnit: _metalsStore.unitPriceOf(catalogItem),
+        );
+      }).toList();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Metalų kainos atnaujintos pagal katalogą.'),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
   Estimate _buildCurrentEstimate() {
     final now = DateTime.now();
     final existing = widget.initialEstimate;
@@ -101,6 +141,23 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
     EstimateMetalLine? existingLine,
     int? editIndex,
   }) async {
+    await _metalsStore.ensureLoaded();
+    if (!mounted) {
+      return;
+    }
+
+    if (_metalsStore.items.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Metalų katalogas tuščias. Pirmiausia pridėkite metalų skiltyje „Metalai“.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
     final result = await showModalBottomSheet<EstimateMetalLine>(
       context: context,
       isScrollControlled: true,
@@ -108,7 +165,10 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (context) => _MetalPickerSheet(existingLine: existingLine),
+      builder: (context) => _MetalPickerSheet(
+        existingLine: existingLine,
+        store: _metalsStore,
+      ),
     );
 
     if (result == null) {
@@ -206,6 +266,7 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
   @override
   Widget build(BuildContext context) {
     final estimate = _buildCurrentEstimate();
+    final hasOutdatedPrices = _hasOutdatedCatalogPrices();
 
     return Scaffold(
       appBar: AppBar(
@@ -292,6 +353,28 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
                           ),
                         ],
                       ),
+                      if (hasOutdatedPrices) ...[
+                        const SizedBox(height: 10),
+                        OutlinedButton.icon(
+                          onPressed: _refreshLinesFromCatalog,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.accent,
+                            backgroundColor: AppColors.accentSoft,
+                            side: const BorderSide(color: AppColors.accentSoft),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                          ),
+                          icon: const Icon(Icons.sync_rounded, size: 18),
+                          label: const Text(
+                            'Atnaujinti metalų kainas pagal katalogą',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 14),
                       if (_metals.isEmpty)
                         Container(
@@ -302,7 +385,7 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
                             border: Border.all(color: AppColors.border),
                           ),
                           child: const Text(
-                            'Dar nepridėta nė vieno metalo. Spauskite „+ Pridėti metalą“, kad pasirinktumėte profilius iš Metalų katalogo.',
+                            'Dar nepridėta nė vieno metalo. Spauskite „+ Pridėti metalą“, kad pasirinktumėte profilius ar detales iš Metalų katalogo.',
                             style: TextStyle(
                               fontSize: 13,
                               height: 1.4,
@@ -704,9 +787,14 @@ class _MetalLineRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final quantityText = line.unit == QuantityUnit.meters
-        ? '${formatCompactNumber(line.quantity)} m'
-        : '${formatCompactNumber(line.quantity)} vnt. × ${formatCompactNumber(line.pieceLengthMeters)} m = ${formatDecimal(line.totalMeters)} m';
+    final String quantityText;
+    if (line.isMeterItemCountedInPieces) {
+      quantityText =
+          '${formatCompactNumber(line.quantity)} vnt. × ${formatCompactNumber(line.pieceLengthMeters)} m = ${formatDecimal(line.effectiveUnits)} m';
+    } else {
+      quantityText =
+          '${formatCompactNumber(line.quantity)} ${line.unit.shortLabel}';
+    }
 
     return InkWell(
       onTap: onTap,
@@ -734,9 +822,9 @@ class _MetalLineRow extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    quantityText,
+                    '$quantityText  (${formatDecimal(line.pricePerUnit)} ${line.metalUnit.priceUnitLabel})',
                     style: const TextStyle(
-                      fontSize: 13,
+                      fontSize: 12.5,
                       color: AppColors.textSecondary,
                     ),
                   ),
@@ -769,8 +857,12 @@ class _MetalLineRow extends StatelessWidget {
 }
 
 class _MetalPickerSheet extends StatefulWidget {
-  const _MetalPickerSheet({this.existingLine});
+  const _MetalPickerSheet({
+    required this.store,
+    this.existingLine,
+  });
 
+  final MetalsStore store;
   final EstimateMetalLine? existingLine;
 
   @override
@@ -780,6 +872,10 @@ class _MetalPickerSheet extends StatefulWidget {
 class _MetalPickerSheetState extends State<_MetalPickerSheet> {
   late MetalItem _selectedMetal;
   late QuantityUnit _unit;
+  MetalCategory? _selectedCategory;
+  String _searchQuery = '';
+
+  final TextEditingController _searchController = TextEditingController();
   final TextEditingController _quantityController = TextEditingController();
   final TextEditingController _pieceLengthController = TextEditingController();
 
@@ -788,15 +884,16 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
     super.initState();
     final existing = widget.existingLine;
     if (existing != null) {
-      _selectedMetal = MetalsCatalog.findById(existing.metalId) ??
-          MetalsCatalog.items.first;
+      _selectedMetal = widget.store.findById(existing.metalId) ??
+          widget.store.items.first;
+      _selectedCategory = _selectedMetal.category;
       _unit = existing.unit;
       _quantityController.text = formatCompactNumber(existing.quantity);
       _pieceLengthController.text =
           formatCompactNumber(existing.pieceLengthMeters);
     } else {
-      _selectedMetal = MetalsCatalog.items.first;
-      _unit = QuantityUnit.meters;
+      _selectedMetal = widget.store.items.first;
+      _unit = _defaultQuantityUnitFor(_selectedMetal);
       _quantityController.text = '';
       _pieceLengthController.text =
           formatCompactNumber(_selectedMetal.standardLengthMeters);
@@ -805,9 +902,41 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
 
   @override
   void dispose() {
+    _searchController.dispose();
     _quantityController.dispose();
     _pieceLengthController.dispose();
     super.dispose();
+  }
+
+  QuantityUnit _defaultQuantityUnitFor(MetalItem metal) {
+    return switch (metal.unit) {
+      MetalUnit.meter => QuantityUnit.meters,
+      MetalUnit.squareMeter => QuantityUnit.squareMeters,
+      MetalUnit.piece => QuantityUnit.pieces,
+    };
+  }
+
+  void _selectMetal(MetalItem metal) {
+    setState(() {
+      _selectedMetal = metal;
+      _unit = _defaultQuantityUnitFor(metal);
+      _pieceLengthController.text =
+          formatCompactNumber(metal.standardLengthMeters);
+    });
+  }
+
+  List<MetalItem> _filteredItems() {
+    final query = _searchQuery.trim().toLowerCase();
+    return widget.store.items.where((item) {
+      if (_selectedCategory != null && item.category != _selectedCategory) {
+        return false;
+      }
+      if (query.isEmpty) {
+        return true;
+      }
+      return item.name.toLowerCase().contains(query) ||
+          item.category.label.toLowerCase().contains(query);
+    }).toList();
   }
 
   double get _quantity => parseNonNegativeDouble(_quantityController.text);
@@ -817,12 +946,17 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
         fallback: _selectedMetal.standardLengthMeters,
       );
 
-  double get _totalMeters =>
-      _unit == QuantityUnit.meters ? _quantity : _quantity * _pieceLength;
+  bool get _isMeterCountedInPieces =>
+      _selectedMetal.unit == MetalUnit.meter && _unit == QuantityUnit.pieces;
 
-  double get _previewWeight => _totalMeters * _selectedMetal.weightKgPerMeter;
+  double get _effectiveUnits =>
+      _isMeterCountedInPieces ? _quantity * _pieceLength : _quantity;
 
-  double get _previewCost => _totalMeters * _selectedMetal.priceEurPerMeter;
+  double get _unitPrice => widget.store.unitPriceOf(_selectedMetal);
+
+  double get _previewWeight => _effectiveUnits * _selectedMetal.weightPerUnit;
+
+  double get _previewCost => _effectiveUnits * _unitPrice;
 
   void _submit() {
     if (_quantity <= 0) {
@@ -835,7 +969,7 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
       return;
     }
 
-    if (_unit == QuantityUnit.pieces && _pieceLength <= 0) {
+    if (_isMeterCountedInPieces && _pieceLength <= 0) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Įveskite vieneto ilgį metrais.'),
@@ -850,8 +984,9 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
           'line_${DateTime.now().microsecondsSinceEpoch}',
       metalId: _selectedMetal.id,
       metalName: _selectedMetal.name,
-      weightKgPerMeter: _selectedMetal.weightKgPerMeter,
-      priceEurPerMeter: _selectedMetal.priceEurPerMeter,
+      metalUnit: _selectedMetal.unit,
+      weightPerUnit: _selectedMetal.weightPerUnit,
+      pricePerUnit: _unitPrice,
       unit: _unit,
       quantity: _quantity,
       pieceLengthMeters: _pieceLength,
@@ -863,10 +998,11 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
   @override
   Widget build(BuildContext context) {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final filtered = _filteredItems();
 
     return SafeArea(
       child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(20, 16, 20, 20 + bottomInset),
+        padding: EdgeInsets.fromLTRB(20, 14, 20, 20 + bottomInset),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -881,7 +1017,7 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
                 ),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             Text(
               widget.existingLine != null
                   ? 'Redaguoti metalą'
@@ -892,57 +1028,127 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
                 color: AppColors.textPrimary,
               ),
             ),
-            const SizedBox(height: 14),
-            for (final metal in MetalsCatalog.items) ...[
-              _MetalOptionTile(
-                metal: metal,
-                selected: metal.id == _selectedMetal.id,
-                onTap: () {
+            const SizedBox(height: 12),
+            TextField(
+              controller: _searchController,
+              onChanged: (value) => setState(() => _searchQuery = value),
+              decoration: InputDecoration(
+                hintText: 'Ieškoti metalo...',
+                prefixIcon: const Icon(Icons.search_rounded),
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                suffixIcon: _searchQuery.isNotEmpty
+                    ? IconButton(
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _searchQuery = '');
+                        },
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                      )
+                    : null,
+              ),
+            ),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 36,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  _PickerFilterChip(
+                    label: 'Visi',
+                    selected: _selectedCategory == null,
+                    onTap: () => setState(() => _selectedCategory = null),
+                  ),
+                  const SizedBox(width: 6),
+                  for (final cat in MetalCategory.values) ...[
+                    _PickerFilterChip(
+                      label: cat.label,
+                      selected: _selectedCategory == cat,
+                      onTap: () => setState(() => _selectedCategory = cat),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 200),
+              child: filtered.isEmpty
+                  ? const Center(
+                      child: Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Text(
+                          'Nerasta atitinkančių įrašų',
+                          style: TextStyle(color: AppColors.textSecondary),
+                        ),
+                      ),
+                    )
+                  : ListView.separated(
+                      shrinkWrap: true,
+                      itemCount: filtered.length,
+                      separatorBuilder: (context, index) =>
+                          const SizedBox(height: 8),
+                      itemBuilder: (context, index) {
+                        final metal = filtered[index];
+                        return _MetalOptionTile(
+                          metal: metal,
+                          unitPrice: widget.store.unitPriceOf(metal),
+                          pricePerKg: widget.store.pricePerKgOf(metal),
+                          selected: metal.id == _selectedMetal.id,
+                          onTap: () => _selectMetal(metal),
+                        );
+                      },
+                    ),
+            ),
+            const SizedBox(height: 12),
+            if (_selectedMetal.unit == MetalUnit.meter) ...[
+              SegmentedButton<QuantityUnit>(
+                segments: const [
+                  ButtonSegment<QuantityUnit>(
+                    value: QuantityUnit.meters,
+                    label: Text('Metrais (m)'),
+                    icon: Icon(Icons.straighten_rounded),
+                  ),
+                  ButtonSegment<QuantityUnit>(
+                    value: QuantityUnit.pieces,
+                    label: Text('Vienetais (vnt.)'),
+                    icon: Icon(Icons.view_week_outlined),
+                  ),
+                ],
+                selected: {_unit},
+                onSelectionChanged: (selection) {
                   setState(() {
-                    _selectedMetal = metal;
+                    _unit = selection.first;
                   });
                 },
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 12),
             ],
-            const SizedBox(height: 8),
-            SegmentedButton<QuantityUnit>(
-              segments: const [
-                ButtonSegment<QuantityUnit>(
-                  value: QuantityUnit.meters,
-                  label: Text('Metrais (m)'),
-                  icon: Icon(Icons.straighten_rounded),
-                ),
-                ButtonSegment<QuantityUnit>(
-                  value: QuantityUnit.pieces,
-                  label: Text('Vienetais (vnt.)'),
-                  icon: Icon(Icons.view_week_outlined),
-                ),
-              ],
-              selected: {_unit},
-              onSelectionChanged: (selection) {
-                setState(() {
-                  _unit = selection.first;
-                });
-              },
-            ),
-            const SizedBox(height: 14),
             TextField(
               controller: _quantityController,
-              autofocus: true,
               keyboardType: const TextInputType.numberWithOptions(
                 decimal: true,
               ),
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
-                labelText: _unit == QuantityUnit.meters
-                    ? 'Kiekis (m)'
-                    : 'Kiekis (vnt.)',
-                hintText: _unit == QuantityUnit.meters ? 'pvz., 12,5' : 'pvz., 4',
+                labelText: switch (_unit) {
+                  QuantityUnit.meters => 'Kiekis (m)',
+                  QuantityUnit.squareMeters => 'Kiekis (m²)',
+                  QuantityUnit.pieces => 'Kiekis (vnt.)',
+                },
+                hintText: switch (_unit) {
+                  QuantityUnit.meters => 'pvz., 12,5',
+                  QuantityUnit.squareMeters => 'pvz., 2,5',
+                  QuantityUnit.pieces => 'pvz., 4',
+                },
                 suffixText: _unit.shortLabel,
               ),
             ),
-            if (_unit == QuantityUnit.pieces) ...[
+            if (_isMeterCountedInPieces) ...[
               const SizedBox(height: 12),
               TextField(
                 controller: _pieceLengthController,
@@ -970,7 +1176,7 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(
-                    'Iš viso: ${formatDecimal(_totalMeters)} m',
+                    'Iš viso: ${formatDecimal(_effectiveUnits)} ${_selectedMetal.unit.shortLabel}',
                     style: const TextStyle(
                       fontSize: 13,
                       color: AppColors.textSecondary,
@@ -987,7 +1193,7 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
                 ],
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
             FilledButton(
               onPressed: _submit,
               child: Text(
@@ -1003,14 +1209,14 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
   }
 }
 
-class _MetalOptionTile extends StatelessWidget {
-  const _MetalOptionTile({
-    required this.metal,
+class _PickerFilterChip extends StatelessWidget {
+  const _PickerFilterChip({
+    required this.label,
     required this.selected,
     required this.onTap,
   });
 
-  final MetalItem metal;
+  final String label;
   final bool selected;
   final VoidCallback onTap;
 
@@ -1018,12 +1224,58 @@ class _MetalOptionTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(18),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: selected ? AppColors.accent : AppColors.surfaceElevated,
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: selected ? AppColors.accent : AppColors.border,
+          ),
+        ),
+        child: Center(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: selected
+                  ? const Color(0xFF111317)
+                  : AppColors.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MetalOptionTile extends StatelessWidget {
+  const _MetalOptionTile({
+    required this.metal,
+    required this.unitPrice,
+    required this.pricePerKg,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final MetalItem metal;
+  final double unitPrice;
+  final double pricePerKg;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         decoration: BoxDecoration(
           color: selected ? AppColors.accentSoft : AppColors.surfaceElevated,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: selected ? AppColors.accent : AppColors.border,
             width: selected ? 1.5 : 1,
@@ -1034,9 +1286,9 @@ class _MetalOptionTile extends StatelessWidget {
             Icon(
               metal.icon,
               color: selected ? AppColors.accent : AppColors.textSecondary,
-              size: 22,
+              size: 20,
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1044,16 +1296,16 @@ class _MetalOptionTile extends StatelessWidget {
                   Text(
                     metal.name,
                     style: const TextStyle(
-                      fontSize: 15,
+                      fontSize: 14,
                       fontWeight: FontWeight.w700,
                       color: AppColors.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${formatDecimal(metal.weightKgPerMeter)} kg/m · ${formatDecimal(metal.priceEurPerMeter)} €/m',
+                    '${formatDecimal(unitPrice)} ${metal.unit.priceUnitLabel}  ·  ${formatDecimal(pricePerKg)} €/kg | ${formatDecimal(metal.weightPerUnit)} ${metal.unit.weightUnitLabel}',
                     style: const TextStyle(
-                      fontSize: 12,
+                      fontSize: 11.5,
                       color: AppColors.textSecondary,
                     ),
                   ),
@@ -1064,7 +1316,7 @@ class _MetalOptionTile extends StatelessWidget {
               const Icon(
                 Icons.check_circle_rounded,
                 color: AppColors.accent,
-                size: 22,
+                size: 20,
               ),
           ],
         ),

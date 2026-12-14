@@ -5,9 +5,12 @@ Flutter Android programėlė kalviams (`lt.kalviosamata.app`), sukurta su modern
 ## Pagrindinės skiltys
 - **Sąmata** – pilnai veikianti sąmatos skaičiuoklė su vietiniu išsaugojimu telefone:
   - Išsaugotų sąmatų sąrašas su data, bendru svoriu (`kg`), galutine kaina (`€`), redagavimu ir ištrynimu.
-  - Metalų pridėjimas tiesiai iš **Metalai** katalogo (metrais arba vienetais).
+  - Metalų, skardos, kaltinių elementų ir furnitūros pridėjimas tiesiai iš **Metalai** katalogo (`m`, `m²` arba `vnt.`), automatiškai naudojant naujausias katalogo kainas.
   - Automatiniai skaičiavimai: bendras svoris ir metalo kaina, atraižos (numatyta 10%), cinkavimas (€/kg), dažai / gruntas, suvirinimo medžiagos / diskai ir darbo kaina.
-- **Metalai** – metalų katalogas su svoriu (`kg/m`) ir kaina (`€/m`).
+- **Metalai** – pilnas 50+ pozicijų kalvio katalogas (7 kategorijos su filtrais ir paieška):
+  - Bazinė juodojo metalo kaina (`€/kg`, numatyta `1,30 €/kg`), automatiškai perskaičiuojanti visus „Pagal kg“ metalus.
+  - Kiekvienam įrašui rodoma tiek vieneto kaina (`€/m`, `€/m²`, `€/vnt.`), tiek kaina už kilogramą (`€/kg | svoris`).
+  - Galimybė redaguoti bet kurį įrašą (perjungti „Pagal kg“ / „Fiksuota kaina“, keisti svorį, kainą, pavadinimą, ištrinti) ir pridėti naujus savo įrašus; visi pakeitimai išsaugomi telefone.
 - **DI Foto** – nuotraukos įkėlimas ir gaminio matmenų (`Plotis (m)`, `Aukštis (m)`) įvedimas.
 - **Dizainas** – 2D drobė su tinkleliu, paruošta ornamentų piešimui.
 
