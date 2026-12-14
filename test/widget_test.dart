@@ -250,7 +250,11 @@ void main() {
     expect(find.text('Stumdomi (gembiniai) vartai'), findsOneWidget);
     expect(find.text('Varteliai'), findsOneWidget);
     expect(find.text('Tvoros segmentas'), findsOneWidget);
+    await tester.drag(find.text('Tvoros segmentas'), const Offset(-250, 0));
+    await tester.pumpAndSettle();
     expect(find.text('Balkono turėklas'), findsOneWidget);
+    await tester.drag(find.text('Tvoros segmentas'), const Offset(250, 0));
+    await tester.pumpAndSettle();
     expect(find.text('Rėmo vamzdis'), findsOneWidget);
     expect(find.text('Strypai'), findsOneWidget);
     expect(find.text('Strypų ilgis'), findsOneWidget);
