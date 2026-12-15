@@ -4,6 +4,7 @@ import '../models/design_config.dart';
 import '../models/estimate.dart';
 import '../models/metal_item.dart';
 import '../models/ornament.dart';
+import '../models/placed_metal.dart';
 import '../services/design_to_estimate_builder.dart';
 import '../services/metals_store.dart';
 import '../theme/app_theme.dart';
@@ -14,6 +15,10 @@ Future<Estimate?> showDesignToEstimateSheet({
   required DesignConfig config,
   required DesignSummary summary,
   required List<PlacedOrnament> ornaments,
+  List<PlacedMetal> placedMetals = const [],
+  String? initialFrameMetalId,
+  String? initialBarMetalId,
+  String? initialRailMetalId,
 }) async {
   await MetalsStore.instance.ensureLoaded();
   if (!context.mounted) {
@@ -31,6 +36,10 @@ Future<Estimate?> showDesignToEstimateSheet({
       config: config,
       summary: summary,
       ornaments: ornaments,
+      placedMetals: placedMetals,
+      initialFrameMetalId: initialFrameMetalId,
+      initialBarMetalId: initialBarMetalId,
+      initialRailMetalId: initialRailMetalId,
     ),
   );
 }
@@ -40,11 +49,19 @@ class _DesignToEstimateSheet extends StatefulWidget {
     required this.config,
     required this.summary,
     required this.ornaments,
+    required this.placedMetals,
+    this.initialFrameMetalId,
+    this.initialBarMetalId,
+    this.initialRailMetalId,
   });
 
   final DesignConfig config;
   final DesignSummary summary;
   final List<PlacedOrnament> ornaments;
+  final List<PlacedMetal> placedMetals;
+  final String? initialFrameMetalId;
+  final String? initialBarMetalId;
+  final String? initialRailMetalId;
 
   @override
   State<_DesignToEstimateSheet> createState() => _DesignToEstimateSheetState();
@@ -62,35 +79,40 @@ class _DesignToEstimateSheetState extends State<_DesignToEstimateSheet> {
   void initState() {
     super.initState();
     final meterItems = _meterItems();
-    final fallback = meterItems.isNotEmpty
-        ? meterItems.first
-        : _store.items.first;
+    final fallback =
+        meterItems.isNotEmpty ? meterItems.first : _store.items.first;
 
-    _frameMetal = _findFirstByIds(
-          const ['pipe_60x40x2', 'pipe_40x40x2', 'pipe_50x50x2'],
-        ) ??
+    _frameMetal = _findFirstByIds([
+          if (widget.initialFrameMetalId != null) widget.initialFrameMetalId!,
+          'pipe_60x40x2',
+          'pipe_40x40x2',
+          'pipe_50x50x2',
+        ]) ??
         _findFirstByCategory(MetalCategory.pipes) ??
         fallback;
 
-    _barMetal = _findFirstByIds(
-          const ['solid_bar_12x12', 'pipe_15x15x1_5', 'pipe_20x20x1_5'],
-        ) ??
+    _barMetal = _findFirstByIds([
+          if (widget.initialBarMetalId != null) widget.initialBarMetalId!,
+          'solid_bar_12x12',
+          'pipe_15x15x1_5',
+          'pipe_20x20x1_5',
+        ]) ??
         _findFirstByCategory(MetalCategory.bars) ??
         fallback;
 
     if (widget.config.template.isSlidingGate) {
-      _cantileverRailMetal = _findFirstByIds(
-            const ['c_rail_70x70x4', 'c_rail_80x80x5'],
-          ) ??
+      _cantileverRailMetal = _findFirstByIds([
+            if (widget.initialRailMetalId != null) widget.initialRailMetalId!,
+            'c_rail_70x70x4',
+            'c_rail_80x80x5',
+          ]) ??
           _findFirstByCategory(MetalCategory.cantileverRails) ??
           fallback;
     }
   }
 
   List<MetalItem> _meterItems() {
-    return _store.items
-        .where((item) => item.unit == MetalUnit.meter)
-        .toList();
+    return _store.items.where((item) => item.unit == MetalUnit.meter).toList();
   }
 
   MetalItem? _findFirstByIds(List<String> ids) {
@@ -121,7 +143,6 @@ class _DesignToEstimateSheetState extends State<_DesignToEstimateSheet> {
     final meterItems = _meterItems();
     final candidates = meterItems.isNotEmpty ? meterItems : _store.items;
 
-    // Sort preferred categories to the top while keeping all meter metals accessible
     final sorted = List<MetalItem>.from(candidates)
       ..sort((a, b) {
         final aPref = preferredCategories.indexOf(a.category);
@@ -154,34 +175,40 @@ class _DesignToEstimateSheetState extends State<_DesignToEstimateSheet> {
   }
 
   void _createEstimate() {
+    final isBlank = widget.config.template.isBlankSheet;
     final estimate = DesignToEstimateBuilder.buildEstimate(
       config: widget.config,
       summary: widget.summary,
       ornaments: widget.ornaments,
+      placedMetals: widget.placedMetals,
       store: _store,
-      frameMetal: _frameMetal,
-      barMetal: _barMetal,
-      cantileverRailMetal: _cantileverRailMetal,
+      frameMetal: isBlank ? null : _frameMetal,
+      barMetal: isBlank ? null : _barMetal,
+      cantileverRailMetal: isBlank ? null : _cantileverRailMetal,
       includeSlidingRollers:
-          widget.config.template.isSlidingGate && _includeSlidingRollers,
+          !isBlank && widget.config.template.isSlidingGate && _includeSlidingRollers,
     );
     Navigator.of(context).pop(estimate);
   }
 
   @override
   Widget build(BuildContext context) {
+    final isBlank = widget.config.template.isBlankSheet;
     final isSliding = widget.config.template.isSlidingGate;
+    final groupedPlaced =
+        DesignToEstimateBuilder.groupPlacedMetals(widget.placedMetals);
     final ornamentCounts =
         DesignToEstimateBuilder.countOrnamentsByType(widget.ornaments);
     final previewEstimate = DesignToEstimateBuilder.buildEstimate(
       config: widget.config,
       summary: widget.summary,
       ornaments: widget.ornaments,
+      placedMetals: widget.placedMetals,
       store: _store,
-      frameMetal: _frameMetal,
-      barMetal: _barMetal,
-      cantileverRailMetal: _cantileverRailMetal,
-      includeSlidingRollers: isSliding && _includeSlidingRollers,
+      frameMetal: isBlank ? null : _frameMetal,
+      barMetal: isBlank ? null : _barMetal,
+      cantileverRailMetal: isBlank ? null : _cantileverRailMetal,
+      includeSlidingRollers: !isBlank && isSliding && _includeSlidingRollers,
     );
 
     final frameMeters = isSliding && _cantileverRailMetal != null
@@ -228,107 +255,161 @@ class _DesignToEstimateSheetState extends State<_DesignToEstimateSheet> {
             ),
             const SizedBox(height: 16),
 
-            // 1. Rėmo metalas
-            _MetalSelectorTile(
-              label: 'Rėmo metalas',
-              metal: _frameMetal,
-              unitPrice: _store.unitPriceOf(_frameMetal),
-              quantityInfo: '${formatDecimal(frameMeters)} m',
-              onTap: () => _pickMetal(
-                title: 'Pasirinkite rėmo metalą',
-                current: _frameMetal,
-                preferredCategories: const [
-                  MetalCategory.pipes,
-                  MetalCategory.flatsAndAngles,
-                ],
-                onSelected: (item) => _frameMetal = item,
+            // Template metal selectors (shown for gate / fence / railing templates)
+            if (!isBlank) ...[
+              _MetalSelectorTile(
+                label: 'Rėmo metalas',
+                metal: _frameMetal,
+                unitPrice: _store.unitPriceOf(_frameMetal),
+                quantityInfo: '${formatDecimal(frameMeters)} m',
+                onTap: () => _pickMetal(
+                  title: 'Pasirinkite rėmo metalą',
+                  current: _frameMetal,
+                  preferredCategories: const [
+                    MetalCategory.pipes,
+                    MetalCategory.flatsAndAngles,
+                  ],
+                  onSelected: (item) => _frameMetal = item,
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-
-            // 2. Vertikalių strypų metalas
-            _MetalSelectorTile(
-              label: 'Vertikalių strypų metalas',
-              metal: _barMetal,
-              unitPrice: _store.unitPriceOf(_barMetal),
-              quantityInfo:
-                  '${widget.summary.verticalBarCount} vnt. · ${formatDecimal(widget.summary.verticalBarsTotalLengthMeters)} m',
-              onTap: () => _pickMetal(
-                title: 'Pasirinkite strypų metalą',
-                current: _barMetal,
-                preferredCategories: const [
-                  MetalCategory.bars,
-                  MetalCategory.pipes,
-                  MetalCategory.flatsAndAngles,
-                ],
-                onSelected: (item) => _barMetal = item,
-              ),
-            ),
-
-            // 3. Stumdomų (gembinių) vartų bėgis ir ratukų komplektas
-            if (isSliding && _cantileverRailMetal != null) ...[
               const SizedBox(height: 10),
               _MetalSelectorTile(
-                label: 'Gembinis bėgis (pravažiavimas + uodega)',
-                metal: _cantileverRailMetal!,
-                unitPrice: _store.unitPriceOf(_cantileverRailMetal!),
+                label: 'Vertikalių strypų metalas',
+                metal: _barMetal,
+                unitPrice: _store.unitPriceOf(_barMetal),
                 quantityInfo:
-                    '${formatDecimal(widget.summary.cantileverRailLengthMeters)} m',
+                    '${widget.summary.verticalBarCount} vnt. · ${formatDecimal(widget.summary.verticalBarsTotalLengthMeters)} m',
                 onTap: () => _pickMetal(
-                  title: 'Pasirinkite gembinį bėgį',
-                  current: _cantileverRailMetal!,
+                  title: 'Pasirinkite strypų metalą',
+                  current: _barMetal,
                   preferredCategories: const [
-                    MetalCategory.cantileverRails,
+                    MetalCategory.bars,
                     MetalCategory.pipes,
+                    MetalCategory.flatsAndAngles,
                   ],
-                  onSelected: (item) => _cantileverRailMetal = item,
+                  onSelected: (item) => _barMetal = item,
                 ),
               ),
-              const SizedBox(height: 10),
-              Material(
-                color: AppColors.surfaceElevated,
-                clipBehavior: Clip.antiAlias,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  side: BorderSide(
-                    color: _includeSlidingRollers
-                        ? AppColors.accentSoft
-                        : AppColors.border,
+              if (isSliding && _cantileverRailMetal != null) ...[
+                const SizedBox(height: 10),
+                _MetalSelectorTile(
+                  label: 'Gembinis bėgis (pravažiavimas + uodega)',
+                  metal: _cantileverRailMetal!,
+                  unitPrice: _store.unitPriceOf(_cantileverRailMetal!),
+                  quantityInfo:
+                      '${formatDecimal(widget.summary.cantileverRailLengthMeters)} m',
+                  onTap: () => _pickMetal(
+                    title: 'Pasirinkite gembinį bėgį',
+                    current: _cantileverRailMetal!,
+                    preferredCategories: const [
+                      MetalCategory.cantileverRails,
+                      MetalCategory.pipes,
+                    ],
+                    onSelected: (item) => _cantileverRailMetal = item,
                   ),
                 ),
-                child: CheckboxListTile(
-                  value: _includeSlidingRollers,
-                  onChanged: (value) {
-                    setState(() {
-                      _includeSlidingRollers = value ?? true;
-                    });
-                  },
-                  activeColor: AppColors.accent,
-                  checkColor: const Color(0xFF111317),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 2,
-                  ),
-                  title: const Text(
-                    'Pridėti ratukų komplektą',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
+                const SizedBox(height: 10),
+                Material(
+                  color: AppColors.surfaceElevated,
+                  clipBehavior: Clip.antiAlias,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    side: BorderSide(
+                      color: _includeSlidingRollers
+                          ? AppColors.accentSoft
+                          : AppColors.border,
                     ),
                   ),
-                  subtitle: Text(
-                    '1 vnt. · ${formatDecimal(rollerPrice)} €',
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      color: AppColors.textSecondary,
+                  child: CheckboxListTile(
+                    value: _includeSlidingRollers,
+                    onChanged: (value) {
+                      setState(() {
+                        _includeSlidingRollers = value ?? true;
+                      });
+                    },
+                    activeColor: AppColors.accent,
+                    checkColor: const Color(0xFF111317),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 2,
+                    ),
+                    title: const Text(
+                      'Pridėti ratukų komplektą',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    subtitle: Text(
+                      '1 vnt. · ${formatDecimal(rollerPrice)} €',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: AppColors.textSecondary,
+                      ),
                     ),
                   ),
+                ),
+              ],
+            ],
+
+            // Placed custom metals from canvas
+            if (groupedPlaced.isNotEmpty) ...[
+              if (!isBlank) const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceElevated,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isBlank
+                          ? 'Metalai iš brėžinio (${widget.placedMetals.length} det.)'
+                          : 'Papildomi metalai ant drobės (${widget.placedMetals.length} det.)',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    for (final group in groupedPlaced)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${group.metalName} (${group.pieceCount} vnt.)',
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '${formatDecimal(group.totalLengthMeters)} m',
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.accent,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ],
 
-            // 4. Ornamentai (susumuoti pagal rūšį)
+            // Ornaments from canvas
             if (ornamentCounts.isNotEmpty) ...[
               const SizedBox(height: 12),
               Container(

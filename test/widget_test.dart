@@ -9,6 +9,7 @@ import 'package:kalvio_samata/models/design_config.dart';
 import 'package:kalvio_samata/models/estimate.dart';
 import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/models/ornament.dart';
+import 'package:kalvio_samata/models/placed_metal.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
 import 'package:kalvio_samata/services/design_to_estimate_builder.dart';
 import 'package:kalvio_samata/services/gemini_photo_service.dart';
@@ -632,6 +633,126 @@ void main() {
 
     final stored = await SettingsService.loadGeminiApiKey();
     expect(stored, 'test-gemini-key-12345');
+  });
+
+  test('PlacedMetal snaps to horizontal/vertical axes and sets exact length', () {
+    const bar = PlacedMetal(
+      id: 'm1',
+      metalId: 'flat_40x4',
+      metalName: 'Juosta 40x4',
+      x1Meters: 1.0,
+      y1Meters: 1.0,
+      x2Meters: 2.0,
+      y2Meters: 1.0,
+    );
+    expect(bar.lengthMeters, closeTo(1.0, 0.0001));
+
+    final exact = bar.withExactLength(1.455);
+    expect(exact.lengthMeters, closeTo(1.455, 0.0001));
+
+    // Nearly horizontal (~3 deg) snaps to exact horizontal
+    final horiz = PlacedMetal.snapEndpoint(
+      anchorWorld: const Offset(1.0, 1.0),
+      rawTargetWorld: const Offset(2.0, 1.05),
+    );
+    expect(horiz.snappedHorizontal, isTrue);
+    expect(horiz.point.dy, closeTo(1.0, 0.0001));
+
+    // Nearly vertical (~87 deg) snaps to exact vertical
+    final vert = PlacedMetal.snapEndpoint(
+      anchorWorld: const Offset(1.0, 1.0),
+      rawTargetWorld: const Offset(1.04, 2.2),
+    );
+    expect(vert.snappedVertical, isTrue);
+    expect(vert.point.dx, closeTo(1.0, 0.0001));
+
+    // 45-degree diagonal stays free (unsnapped)
+    final diag = PlacedMetal.snapEndpoint(
+      anchorWorld: const Offset(0.0, 0.0),
+      rawTargetWorld: const Offset(1.0, 1.0),
+    );
+    expect(diag.snappedHorizontal, isFalse);
+    expect(diag.snappedVertical, isFalse);
+  });
+
+  testWidgets('Blank sheet allows placing metals, editing length, duplicating, and transferring to Sąmata', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      const KalvioSamataApp(enableAutoUpdateCheck: false),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Dizainas'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Scroll template bar to reveal "Tuščias lapas"
+    await tester.drag(
+      find.text('Stumdomi (gembiniai) vartai'),
+      const Offset(-500, 0),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Tuščias lapas'));
+    await tester.pumpAndSettle();
+    expect(find.text('0 det.'), findsOneWidget);
+
+    // Add "Juosta 40x4" via "+ Metalas"
+    await tester.tap(find.text('+ Metalas'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Ieškoti metalo...'),
+      'Juosta 40x4',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Juosta 40x4'));
+    await tester.pumpAndSettle();
+
+    // Verify info card with name, length, and quick buttons
+    expect(find.text('Juosta 40x4'), findsOneWidget);
+    expect(find.text('Ilgis: 1,00 m'), findsOneWidget);
+    expect(find.text('Keisti metalą'), findsOneWidget);
+    expect(find.text('Įvesti ilgį'), findsOneWidget);
+    expect(find.text('Kopijuoti'), findsOneWidget);
+    expect(find.text('Ištrinti'), findsOneWidget);
+
+    // Enter exact length 1.45 m
+    await tester.tap(find.text('Įvesti ilgį'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Ilgis (m)'),
+      '1,45',
+    );
+    await tester.tap(find.text('Taikyti'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ilgis: 1,45 m'), findsOneWidget);
+
+    // Duplicate -> 2 det., total 2,90 m
+    await tester.tap(find.text('Kopijuoti'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 det.'), findsOneWidget);
+    expect(find.text('2,90 m'), findsOneWidget);
+
+    // Transfer blank sheet directly into Sąmata
+    await tester.tap(find.text('Į sąmatą'));
+    await tester.pumpAndSettle();
+    expect(find.text('Perkelti į sąmatą'), findsOneWidget);
+    expect(find.text('Juosta 40x4 (2 vnt.)'), findsOneWidget);
+
+    final createBtn = find.text('Sukurti sąmatą');
+    await tester.ensureVisible(createBtn);
+    await tester.tap(createBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Redaguoti sąmatą'), findsOneWidget);
+    expect(find.text('Individualus gaminys'), findsOneWidget);
+    expect(find.text('Juosta 40x4'), findsOneWidget);
   });
 
   testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (

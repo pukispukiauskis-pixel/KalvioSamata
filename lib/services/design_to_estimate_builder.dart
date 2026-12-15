@@ -2,12 +2,30 @@ import '../models/design_config.dart';
 import '../models/estimate.dart';
 import '../models/metal_item.dart';
 import '../models/ornament.dart';
+import '../models/placed_metal.dart';
 import '../services/metals_store.dart';
+
+class GroupedPlacedMetal {
+  const GroupedPlacedMetal({
+    required this.metalId,
+    required this.metalName,
+    required this.pieceCount,
+    required this.totalLengthMeters,
+  });
+
+  final String metalId;
+  final String metalName;
+  final int pieceCount;
+  final double totalLengthMeters;
+}
 
 class DesignToEstimateBuilder {
   DesignToEstimateBuilder._();
 
   static String buildTitle(DesignConfig config) {
+    if (config.template.isBlankSheet) {
+      return config.template.estimateBaseTitle;
+    }
     final w = config.widthMeters.toStringAsFixed(1);
     final h = config.heightMeters.toStringAsFixed(1);
     return '${config.template.estimateBaseTitle} $w x $h m';
@@ -23,6 +41,38 @@ class DesignToEstimateBuilder {
     return counts;
   }
 
+  static List<GroupedPlacedMetal> groupPlacedMetals(
+    List<PlacedMetal> placedMetals,
+  ) {
+    final map = <String, ({String name, int count, double length})>{};
+    for (final segment in placedMetals) {
+      final existing = map[segment.metalId];
+      if (existing != null) {
+        map[segment.metalId] = (
+          name: existing.name,
+          count: existing.count + 1,
+          length: existing.length + segment.lengthMeters,
+        );
+      } else {
+        map[segment.metalId] = (
+          name: segment.metalName,
+          count: 1,
+          length: segment.lengthMeters,
+        );
+      }
+    }
+    return map.entries
+        .map(
+          (e) => GroupedPlacedMetal(
+            metalId: e.key,
+            metalName: e.value.name,
+            pieceCount: e.value.count,
+            totalLengthMeters: e.value.length,
+          ),
+        )
+        .toList();
+  }
+
   static double _round2(double value) => (value * 100).round() / 100.0;
 
   static Estimate buildEstimate({
@@ -30,115 +80,132 @@ class DesignToEstimateBuilder {
     required DesignSummary summary,
     required List<PlacedOrnament> ornaments,
     required MetalsStore store,
-    required MetalItem frameMetal,
-    required MetalItem barMetal,
+    MetalItem? frameMetal,
+    MetalItem? barMetal,
     MetalItem? cantileverRailMetal,
     bool includeSlidingRollers = false,
+    List<PlacedMetal> placedMetals = const [],
   }) {
     final now = DateTime.now();
     final baseTs = now.microsecondsSinceEpoch;
     final lines = <EstimateMetalLine>[];
     int seq = 0;
 
-    EstimateMetalLine makeLine({
+    void addOrMergeMeterLine({
       required String metalId,
       required String metalName,
-      required MetalUnit metalUnit,
       required double weightPerUnit,
       required double pricePerUnit,
-      required QuantityUnit unit,
-      required double quantity,
-      double pieceLengthMeters = 6.0,
+      required double meters,
+      double standardLengthMeters = 6.0,
     }) {
+      if (meters <= 0) {
+        return;
+      }
+      final existingIndex = lines.indexWhere(
+        (l) => l.metalId == metalId && l.unit == QuantityUnit.meters,
+      );
+      if (existingIndex >= 0) {
+        final existing = lines[existingIndex];
+        lines[existingIndex] = existing.copyWith(
+          quantity: _round2(existing.quantity + meters),
+        );
+        return;
+      }
+
       seq++;
-      return EstimateMetalLine(
-        id: 'line_${baseTs}_$seq',
-        metalId: metalId,
-        metalName: metalName,
-        metalUnit: metalUnit,
-        weightPerUnit: weightPerUnit,
-        pricePerUnit: pricePerUnit,
-        unit: unit,
-        quantity: quantity,
-        pieceLengthMeters: pieceLengthMeters,
+      lines.add(
+        EstimateMetalLine(
+          id: 'line_${baseTs}_$seq',
+          metalId: metalId,
+          metalName: metalName,
+          metalUnit: MetalUnit.meter,
+          weightPerUnit: weightPerUnit,
+          pricePerUnit: pricePerUnit,
+          unit: QuantityUnit.meters,
+          quantity: _round2(meters),
+          pieceLengthMeters: standardLengthMeters,
+        ),
       );
     }
 
-    // 1. Frame tube length (for sliding gate, excludes bottom C-rail to avoid double counting)
-    final frameMeters = _round2(
-      config.template.isSlidingGate && cantileverRailMetal != null
-          ? summary.frameTubeOnlyLengthMeters
-          : summary.frameLengthMeters,
-    );
-    if (frameMeters > 0) {
-      lines.add(
-        makeLine(
+    // 1-3. Template structural metals (skipped on blank sheet)
+    if (!config.template.isBlankSheet) {
+      if (frameMetal != null) {
+        final frameMeters =
+            config.template.isSlidingGate && cantileverRailMetal != null
+                ? summary.frameTubeOnlyLengthMeters
+                : summary.frameLengthMeters;
+        addOrMergeMeterLine(
           metalId: frameMetal.id,
           metalName: frameMetal.name,
-          metalUnit: frameMetal.unit,
           weightPerUnit: frameMetal.weightPerUnit,
           pricePerUnit: store.unitPriceOf(frameMetal),
-          unit: QuantityUnit.meters,
-          quantity: frameMeters,
-          pieceLengthMeters: frameMetal.standardLengthMeters,
-        ),
-      );
-    }
+          meters: frameMeters,
+          standardLengthMeters: frameMetal.standardLengthMeters,
+        );
+      }
 
-    // 2. Vertical bars total length
-    final barsMeters = _round2(summary.verticalBarsTotalLengthMeters);
-    if (barsMeters > 0) {
-      lines.add(
-        makeLine(
+      if (barMetal != null && summary.verticalBarsTotalLengthMeters > 0) {
+        addOrMergeMeterLine(
           metalId: barMetal.id,
           metalName: barMetal.name,
-          metalUnit: barMetal.unit,
           weightPerUnit: barMetal.weightPerUnit,
           pricePerUnit: store.unitPriceOf(barMetal),
-          unit: QuantityUnit.meters,
-          quantity: barsMeters,
-          pieceLengthMeters: barMetal.standardLengthMeters,
-        ),
+          meters: summary.verticalBarsTotalLengthMeters,
+          standardLengthMeters: barMetal.standardLengthMeters,
+        );
+      }
+
+      if (config.template.isSlidingGate) {
+        if (cantileverRailMetal != null &&
+            summary.cantileverRailLengthMeters > 0) {
+          addOrMergeMeterLine(
+            metalId: cantileverRailMetal.id,
+            metalName: cantileverRailMetal.name,
+            weightPerUnit: cantileverRailMetal.weightPerUnit,
+            pricePerUnit: store.unitPriceOf(cantileverRailMetal),
+            meters: summary.cantileverRailLengthMeters,
+            standardLengthMeters: cantileverRailMetal.standardLengthMeters,
+          );
+        }
+
+        if (includeSlidingRollers) {
+          final rollerKit = store.findById('hw_sliding_gate_rollers');
+          seq++;
+          lines.add(
+            EstimateMetalLine(
+              id: 'line_${baseTs}_$seq',
+              metalId: rollerKit?.id ?? 'hw_sliding_gate_rollers',
+              metalName:
+                  rollerKit?.name ?? 'Slenkančių vartų ratukų komplektas',
+              metalUnit: MetalUnit.piece,
+              weightPerUnit: rollerKit?.weightPerUnit ?? 12.0,
+              pricePerUnit:
+                  rollerKit != null ? store.unitPriceOf(rollerKit) : 145.0,
+              unit: QuantityUnit.pieces,
+              quantity: 1.0,
+            ),
+          );
+        }
+      }
+    }
+
+    // 4. All custom placed metals from the canvas (grouped & merged by metalId!)
+    final groupedPlaced = groupPlacedMetals(placedMetals);
+    for (final group in groupedPlaced) {
+      final catalogItem = store.findById(group.metalId);
+      addOrMergeMeterLine(
+        metalId: catalogItem?.id ?? group.metalId,
+        metalName: catalogItem?.name ?? group.metalName,
+        weightPerUnit: catalogItem?.weightPerUnit ?? 2.0,
+        pricePerUnit: catalogItem != null ? store.unitPriceOf(catalogItem) : 3.0,
+        meters: group.totalLengthMeters,
+        standardLengthMeters: catalogItem?.standardLengthMeters ?? 6.0,
       );
     }
 
-    // 3. Sliding gate cantilever C-rail (opening + tail) & optional roller kit (1 vnt.)
-    if (config.template.isSlidingGate) {
-      final railMeters = _round2(summary.cantileverRailLengthMeters);
-      if (cantileverRailMetal != null && railMeters > 0) {
-        lines.add(
-          makeLine(
-            metalId: cantileverRailMetal.id,
-            metalName: cantileverRailMetal.name,
-            metalUnit: cantileverRailMetal.unit,
-            weightPerUnit: cantileverRailMetal.weightPerUnit,
-            pricePerUnit: store.unitPriceOf(cantileverRailMetal),
-            unit: QuantityUnit.meters,
-            quantity: railMeters,
-            pieceLengthMeters: cantileverRailMetal.standardLengthMeters,
-          ),
-        );
-      }
-
-      if (includeSlidingRollers) {
-        final rollerKit = store.findById('hw_sliding_gate_rollers');
-        lines.add(
-          makeLine(
-            metalId: rollerKit?.id ?? 'hw_sliding_gate_rollers',
-            metalName:
-                rollerKit?.name ?? 'Slenkančių vartų ratukų komplektas',
-            metalUnit: MetalUnit.piece,
-            weightPerUnit: rollerKit?.weightPerUnit ?? 12.0,
-            pricePerUnit:
-                rollerKit != null ? store.unitPriceOf(rollerKit) : 145.0,
-            unit: QuantityUnit.pieces,
-            quantity: 1.0,
-          ),
-        );
-      }
-    }
-
-    // 4. All canvas ornaments grouped by OrnamentType and linked to Metalai catalog
+    // 5. All canvas ornaments grouped by OrnamentType
     final ornamentCounts = countOrnamentsByType(ornaments);
     for (final entry in ornamentCounts.entries) {
       final type = entry.key;
@@ -148,8 +215,10 @@ class DesignToEstimateBuilder {
       }
 
       final catalogItem = store.findById(type.catalogMetalId);
+      seq++;
       lines.add(
-        makeLine(
+        EstimateMetalLine(
+          id: 'line_${baseTs}_$seq',
           metalId: catalogItem?.id ?? type.catalogMetalId,
           metalName: catalogItem?.name ?? type.label,
           metalUnit: MetalUnit.piece,

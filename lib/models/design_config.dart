@@ -5,7 +5,8 @@ enum DesignTemplate {
   slidingGate,
   wicketGate,
   fenceSegment,
-  balconyRailing;
+  balconyRailing,
+  blankSheet;
 
   String get label => switch (this) {
         DesignTemplate.doubleGate => 'Dvivėriai vartai',
@@ -13,6 +14,7 @@ enum DesignTemplate {
         DesignTemplate.wicketGate => 'Varteliai',
         DesignTemplate.fenceSegment => 'Tvoros segmentas',
         DesignTemplate.balconyRailing => 'Balkono turėklas',
+        DesignTemplate.blankSheet => 'Tuščias lapas',
       };
 
   String get estimateBaseTitle => switch (this) {
@@ -21,6 +23,7 @@ enum DesignTemplate {
         DesignTemplate.wicketGate => 'Varteliai',
         DesignTemplate.fenceSegment => 'Tvoros segmentas',
         DesignTemplate.balconyRailing => 'Balkono turėklas',
+        DesignTemplate.blankSheet => 'Individualus gaminys',
       };
 
   double get defaultWidthMeters => switch (this) {
@@ -29,6 +32,7 @@ enum DesignTemplate {
         DesignTemplate.wicketGate => 1.0,
         DesignTemplate.fenceSegment => 2.5,
         DesignTemplate.balconyRailing => 3.0,
+        DesignTemplate.blankSheet => 3.0,
       };
 
   double get defaultHeightMeters => switch (this) {
@@ -37,10 +41,12 @@ enum DesignTemplate {
         DesignTemplate.wicketGate => 1.8,
         DesignTemplate.fenceSegment => 1.5,
         DesignTemplate.balconyRailing => 1.0,
+        DesignTemplate.blankSheet => 2.0,
       };
 
   bool get hasTwoLeaves => this == DesignTemplate.doubleGate;
   bool get isSlidingGate => this == DesignTemplate.slidingGate;
+  bool get isBlankSheet => this == DesignTemplate.blankSheet;
 }
 
 enum TopShape {
@@ -164,7 +170,8 @@ class DesignConfig {
       heightMeters: nextTemplate.defaultHeightMeters,
       tailLengthMeters: nextTail.clamp(minTailLengthMeters, maxTailLengthMeters),
       barSpacingCm: barSpacingCm,
-      topShape: nextTemplate == DesignTemplate.balconyRailing
+      topShape: nextTemplate == DesignTemplate.balconyRailing ||
+              nextTemplate == DesignTemplate.blankSheet
           ? TopShape.straight
           : topShape,
       archOffsetMeters: archOffsetMeters,
@@ -217,6 +224,19 @@ class DesignConfig {
   }
 
   DesignSummary calculateSummary() {
+    if (template.isBlankSheet) {
+      return DesignSummary(
+        frameLengthMeters: 0.0,
+        frameTubeOnlyLengthMeters: 0.0,
+        cantileverRailLengthMeters: 0.0,
+        verticalBars: const [],
+        verticalBarsTotalLengthMeters: 0.0,
+        edgeHeightMeters: heightMeters,
+        centerHeightMeters: heightMeters,
+        totalStructureWidthMeters: widthMeters,
+      );
+    }
+
     final spacingMeters =
         (barSpacingCm.clamp(minSpacingCm, maxSpacingCm)) / 100.0;
     final edgeHeight = topHeightAt(0.0);
