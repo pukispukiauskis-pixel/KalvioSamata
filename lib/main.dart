@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
+import 'screens/di_dizaineris_screen.dart';
 import 'screens/di_foto_screen.dart';
 import 'screens/dizainas_screen.dart';
 import 'screens/metalai_screen.dart';
 import 'screens/samata_screen.dart';
 import 'services/app_update_service.dart';
+import 'services/di_foto_handoff.dart';
 import 'services/metals_store.dart';
 import 'services/settings_service.dart';
 import 'theme/app_theme.dart';
@@ -48,25 +50,46 @@ class HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  static const int _diFotoTabIndex = 2;
+
   int _selectedIndex = 0;
 
   static const List<Widget> _screens = [
     SamataScreen(),
     MetalaiScreen(),
     DiFotoScreen(),
+    DiDizainerisScreen(),
     DizainasScreen(),
   ];
 
   @override
   void initState() {
     super.initState();
+    DiFotoHandoff.onRequestSwitchToDiFoto = _switchToDiFoto;
     _initVersionAndUpdates();
+  }
+
+  @override
+  void dispose() {
+    if (DiFotoHandoff.onRequestSwitchToDiFoto == _switchToDiFoto) {
+      DiFotoHandoff.onRequestSwitchToDiFoto = null;
+    }
+    super.dispose();
+  }
+
+  void _switchToDiFoto() {
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _selectedIndex = _diFotoTabIndex;
+    });
   }
 
   Future<void> _initVersionAndUpdates() async {
     await Future.wait([
       MetalsStore.instance.ensureLoaded(),
-      SettingsService.loadGeminiApiKey(),
+      SettingsService.loadAllSettings(),
       AppUpdateService.loadCurrentVersion(),
     ]);
     if (!widget.enableAutoUpdateCheck || !mounted) {
@@ -114,6 +137,11 @@ class _HomeShellState extends State<HomeShell> {
               icon: Icon(Icons.photo_camera_outlined),
               selectedIcon: Icon(Icons.photo_camera_rounded),
               label: 'DI Foto',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.auto_awesome_outlined),
+              selectedIcon: Icon(Icons.auto_awesome_rounded),
+              label: 'DI Dizaineris',
             ),
             NavigationDestination(
               icon: Icon(Icons.grid_on_outlined),

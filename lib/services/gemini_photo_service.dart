@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../models/estimate.dart';
 import '../models/metal_item.dart';
 import 'metals_store.dart';
+import 'settings_service.dart';
 
 class GeminiApiException implements Exception {
   const GeminiApiException(this.message, {this.isAuthError = false});
@@ -406,8 +407,84 @@ Nurodymai atsakymui:
     return DiPhotoAnalysisResult.fromJson(payload);
   }
 
-  static Future<DiPhotoAnalysisResult> analyzePhoto({
-    required String apiKey,
+  static String _buildAnalysisPrompt({
+    required double widthMeters,
+    required double heightMeters,
+    required String notes,
+    required MetalsStore store,
+  }) {
+    final area = widthMeters * heightMeters;
+    final catalogText = buildCatalogPromptText(store);
+
+    return '''
+Gaminio matmenys:
+- Plotis: ${widthMeters.toStringAsFixed(2)} m
+- Aukštis: ${heightMeters.toStringAsFixed(2)} m
+- Orientacinis plotas: ${area.toStringAsFixed(2)} m²
+${notes.trim().isNotEmpty ? '- Pastabos: ${notes.trim()}\n' : ''}
+$catalogText
+Nurodymai atsakymui:
+1. Medžiagų pavadinimus imk TIKSLIAI tokius, kokie pateikti kataloge aukščiau (tarp kabučių).
+2. Kiekvienai medžiagai tiksliai apskaičiuok `svoris_kg = kiekis * svoris_už_vienetą` ir `kaina_eur = kiekis * kaina_už_vienetą`.
+3. `darbo_kaina_nuo` ir `darbo_kaina_iki` – realistiška Lietuvos kalvio gamybos darbo kaina eurais (įvertinus virinimą, šlifavimą, ornamentų sudėtingumą ir montavimo paruošimą).
+4. `bendra_kaina_nuo` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_nuo`.
+5. `bendra_kaina_iki` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_iki`.
+6. Grąžink TIK galiojantį JSON objektą su laukais:
+   {"aprasymas": "...", "medziagos": [{"pavadinimas": "...", "kiekis": 1.0, "vienetas": "m", "svoris_kg": 1.0, "kaina_eur": 1.0}], "darbo_kaina_nuo": 0, "darbo_kaina_iki": 0, "bendra_kaina_nuo": 0, "bendra_kaina_iki": 0}.
+   Visą tekstą rašyk lietuvių kalba.
+''';
+  }
+
+  static DiPhotoAnalysisResult _parseJsonTextPayload(String rawText) {
+    String cleaned = rawText.trim();
+    if (cleaned.startsWith('```')) {
+      cleaned = cleaned
+          .replaceFirst(RegExp(r'^```(?:json)?\s*', caseSensitive: false), '')
+          .replaceFirst(RegExp(r'\s*```$'), '')
+          .trim();
+    }
+    final firstBrace = cleaned.indexOf('{');
+    final lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      cleaned = cleaned.substring(firstBrace, lastBrace + 1);
+    }
+
+    final payload = jsonDecode(cleaned);
+    if (payload is! Map<String, dynamic>) {
+      throw const GeminiApiException(
+        'Nepavyko nuskaityti DI grąžinto sąmatos JSON.',
+      );
+    }
+    return DiPhotoAnalysisResult.fromJson(payload);
+  }
+
+  static String _extractServerErrorText(String rawBody) {
+    final trimmed = rawBody.trim();
+    if (trimmed.isEmpty) {
+      return 'Tuščias serverio atsakymas.';
+    }
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map<String, dynamic>) {
+        final err = decoded['error'];
+        if (err is Map<String, dynamic> && err['message'] is String) {
+          return (err['message'] as String).trim();
+        }
+        if (err is String && err.trim().isNotEmpty) {
+          return err.trim();
+        }
+        if (decoded['message'] is String) {
+          return (decoded['message'] as String).trim();
+        }
+      }
+    } catch (_) {
+      // Return raw snippet below
+    }
+    return trimmed.length > 260 ? '${trimmed.substring(0, 260)}…' : trimmed;
+  }
+
+  static Future<DiPhotoAnalysisResult> analyzePhotoWithSettings({
+    required AiSettings settings,
     required Uint8List imageBytes,
     required String mimeType,
     required double widthMeters,
@@ -416,13 +493,247 @@ Nurodymai atsakymui:
     required MetalsStore store,
     http.Client? client,
   }) async {
-    final trimmedKey = apiKey.trim();
-    if (trimmedKey.isEmpty) {
-      throw const GeminiApiException(
-        'Neįvestas Gemini API raktas.',
+    final provider = settings.analysisProvider;
+    final apiKey = settings.activeAnalysisApiKey;
+    final model = settings.activeAnalysisModel;
+
+    if (apiKey.isEmpty) {
+      throw GeminiApiException(
+        'Neįvestas ${provider.label} API raktas. Įveskite jį Nustatymuose.',
         isAuthError: true,
       );
     }
+
+    switch (provider) {
+      case AiAnalysisProvider.gemini:
+        return analyzePhoto(
+          apiKey: apiKey,
+          modelName: model,
+          imageBytes: imageBytes,
+          mimeType: mimeType,
+          widthMeters: widthMeters,
+          heightMeters: heightMeters,
+          notes: notes,
+          store: store,
+          client: client,
+        );
+      case AiAnalysisProvider.openai:
+        return _analyzeWithOpenAi(
+          apiKey: apiKey,
+          modelName: model,
+          imageBytes: imageBytes,
+          mimeType: mimeType,
+          widthMeters: widthMeters,
+          heightMeters: heightMeters,
+          notes: notes,
+          store: store,
+          client: client,
+        );
+      case AiAnalysisProvider.anthropic:
+        return _analyzeWithAnthropic(
+          apiKey: apiKey,
+          modelName: model,
+          imageBytes: imageBytes,
+          mimeType: mimeType,
+          widthMeters: widthMeters,
+          heightMeters: heightMeters,
+          notes: notes,
+          store: store,
+          client: client,
+        );
+    }
+  }
+
+  static Future<DiPhotoAnalysisResult> _analyzeWithOpenAi({
+    required String apiKey,
+    required String modelName,
+    required Uint8List imageBytes,
+    required String mimeType,
+    required double widthMeters,
+    required double heightMeters,
+    required String notes,
+    required MetalsStore store,
+    http.Client? client,
+  }) async {
+    final prompt = _buildAnalysisPrompt(
+      widthMeters: widthMeters,
+      heightMeters: heightMeters,
+      notes: notes,
+      store: store,
+    );
+    final dataUri = 'data:$mimeType;base64,${base64Encode(imageBytes)}';
+    final httpClient = client ?? http.Client();
+    try {
+      final response = await httpClient
+          .post(
+            Uri.parse('https://api.openai.com/v1/chat/completions'),
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Authorization': 'Bearer ${apiKey.trim()}',
+            },
+            body: jsonEncode({
+              'model': modelName.trim(),
+              'response_format': {'type': 'json_object'},
+              'temperature': 0.2,
+              'messages': [
+                {'role': 'system', 'content': systemInstruction},
+                {
+                  'role': 'user',
+                  'content': [
+                    {'type': 'text', 'text': prompt},
+                    {
+                      'type': 'image_url',
+                      'image_url': {'url': dataUri},
+                    },
+                  ],
+                },
+              ],
+            }),
+          )
+          .timeout(const Duration(seconds: 75));
+
+      final bodyText = utf8.decode(response.bodyBytes);
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(bodyText) as Map<String, dynamic>;
+        final choices = decoded['choices'] as List<dynamic>? ?? const [];
+        if (choices.isEmpty) {
+          throw const GeminiApiException('OpenAI negrąžino analizės atsakymo.');
+        }
+        final message =
+            (choices.first as Map<String, dynamic>)['message'] as Map<String, dynamic>?;
+        final content = (message?['content'] as String?) ?? '';
+        return _parseJsonTextPayload(content);
+      }
+
+      final detail = _extractServerErrorText(bodyText);
+      throw GeminiApiException(
+        'OpenAI klaida (HTTP ${response.statusCode}): $detail',
+        isAuthError: response.statusCode == 401 || response.statusCode == 403,
+      );
+    } on TimeoutException {
+      throw const GeminiApiException(
+        'OpenAI analizė užtruko per ilgai. Patikrinkite ryšį ir bandykite dar kartą.',
+      );
+    } on GeminiApiException {
+      rethrow;
+    } catch (error) {
+      throw GeminiApiException('OpenAI ryšio klaida: $error');
+    } finally {
+      if (client == null) {
+        httpClient.close();
+      }
+    }
+  }
+
+  static Future<DiPhotoAnalysisResult> _analyzeWithAnthropic({
+    required String apiKey,
+    required String modelName,
+    required Uint8List imageBytes,
+    required String mimeType,
+    required double widthMeters,
+    required double heightMeters,
+    required String notes,
+    required MetalsStore store,
+    http.Client? client,
+  }) async {
+    final prompt = _buildAnalysisPrompt(
+      widthMeters: widthMeters,
+      heightMeters: heightMeters,
+      notes: notes,
+      store: store,
+    );
+    final httpClient = client ?? http.Client();
+    try {
+      final response = await httpClient
+          .post(
+            Uri.parse('https://api.anthropic.com/v1/messages'),
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'x-api-key': apiKey.trim(),
+              'anthropic-version': '2023-06-01',
+            },
+            body: jsonEncode({
+              'model': modelName.trim(),
+              'max_tokens': 2048,
+              'system': systemInstruction,
+              'messages': [
+                {
+                  'role': 'user',
+                  'content': [
+                    {
+                      'type': 'image',
+                      'source': {
+                        'type': 'base64',
+                        'media_type': mimeType,
+                        'data': base64Encode(imageBytes),
+                      },
+                    },
+                    {'type': 'text', 'text': prompt},
+                  ],
+                },
+              ],
+            }),
+          )
+          .timeout(const Duration(seconds: 75));
+
+      final bodyText = utf8.decode(response.bodyBytes);
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(bodyText) as Map<String, dynamic>;
+        final contentList = decoded['content'] as List<dynamic>? ?? const [];
+        final textBuffer = StringBuffer();
+        for (final item in contentList) {
+          if (item is Map<String, dynamic> && item['type'] == 'text') {
+            textBuffer.write(item['text'] ?? '');
+          }
+        }
+        return _parseJsonTextPayload(textBuffer.toString());
+      }
+
+      final detail = _extractServerErrorText(bodyText);
+      throw GeminiApiException(
+        'Anthropic Claude klaida (HTTP ${response.statusCode}): $detail',
+        isAuthError: response.statusCode == 401 || response.statusCode == 403,
+      );
+    } on TimeoutException {
+      throw const GeminiApiException(
+        'Anthropic Claude analizė užtruko per ilgai. Bandykite dar kartą.',
+      );
+    } on GeminiApiException {
+      rethrow;
+    } catch (error) {
+      throw GeminiApiException('Anthropic Claude ryšio klaida: $error');
+    } finally {
+      if (client == null) {
+        httpClient.close();
+      }
+    }
+  }
+
+  static Future<DiPhotoAnalysisResult> analyzePhoto({
+    required String apiKey,
+    required Uint8List imageBytes,
+    required String mimeType,
+    required double widthMeters,
+    required double heightMeters,
+    required String notes,
+    required MetalsStore store,
+    String? modelName,
+    http.Client? client,
+  }) async {
+    final trimmedKey = apiKey.trim();
+    if (trimmedKey.isEmpty) {
+      throw const GeminiApiException(
+        'Neįvestas Google Gemini API raktas.',
+        isAuthError: true,
+      );
+    }
+
+    final resolvedModel = (modelName ?? '').trim().isNotEmpty
+        ? modelName!.trim()
+        : AiAnalysisProvider.gemini.defaultModel;
+    final requestUri = Uri.parse(
+      'https://generativelanguage.googleapis.com/v1beta/models/$resolvedModel:generateContent',
+    );
 
     final body = buildRequestBody(
       imageBytes: imageBytes,
@@ -437,7 +748,7 @@ Nurodymai atsakymui:
     try {
       final response = await httpClient
           .post(
-            Uri.parse(endpoint),
+            requestUri,
             headers: {
               'Content-Type': 'application/json; charset=utf-8',
               'x-goog-api-key': trimmedKey,
@@ -446,37 +757,27 @@ Nurodymai atsakymui:
           )
           .timeout(const Duration(seconds: 60));
 
+      final bodyText = utf8.decode(response.bodyBytes);
       if (response.statusCode == 200) {
-        return parseGeminiResponse(utf8.decode(response.bodyBytes));
+        return parseGeminiResponse(bodyText);
       }
 
-      if (response.statusCode == 400 ||
-          response.statusCode == 401 ||
-          response.statusCode == 403) {
-        throw const GeminiApiException(
-          'Neteisingas arba negaliojantis Gemini API raktas. Patikrinkite raktą Nustatymuose.',
-          isAuthError: true,
-        );
-      }
-
-      if (response.statusCode == 429) {
-        throw const GeminiApiException(
-          'Viršytas Gemini API užklausų limitas. Pabandykite dar kartą po minutės.',
-        );
-      }
-
+      final detail = _extractServerErrorText(bodyText);
       throw GeminiApiException(
-        'Gemini serverio klaida (HTTP ${response.statusCode}). Bandykite dar kartą.',
+        'Google Gemini klaida (HTTP ${response.statusCode}): $detail',
+        isAuthError: response.statusCode == 400 ||
+            response.statusCode == 401 ||
+            response.statusCode == 403,
       );
     } on TimeoutException {
       throw const GeminiApiException(
-        'DI analizė užtruko per ilgai. Patikrinkite interneto ryšį ir bandykite dar kartą.',
+        'Google Gemini analizė užtruko per ilgai. Patikrinkite interneto ryšį ir bandykite dar kartą.',
       );
     } on GeminiApiException {
       rethrow;
     } catch (error) {
       throw GeminiApiException(
-        'Nepavyko prisijungti prie Gemini API: $error',
+        'Nepavyko prisijungti prie Google Gemini API: $error',
       );
     } finally {
       if (client == null) {

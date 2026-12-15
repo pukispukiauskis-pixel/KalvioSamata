@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../services/di_foto_handoff.dart';
 import '../services/estimate_storage.dart';
 import '../services/gemini_photo_service.dart';
 import '../services/metals_store.dart';
@@ -37,16 +38,46 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
   @override
   void initState() {
     super.initState();
-    SettingsService.loadGeminiApiKey();
+    SettingsService.loadAllSettings();
     MetalsStore.instance.ensureLoaded();
+    DiFotoHandoff.pendingPayload.addListener(_handleIncomingHandoff);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _handleIncomingHandoff();
+    });
   }
 
   @override
   void dispose() {
+    DiFotoHandoff.pendingPayload.removeListener(_handleIncomingHandoff);
     _widthController.dispose();
     _heightController.dispose();
     _notesController.dispose();
     super.dispose();
+  }
+
+  void _handleIncomingHandoff() {
+    final payload = DiFotoHandoff.consume();
+    if (payload == null || !mounted) {
+      return;
+    }
+    setState(() {
+      _imageBytes = payload.imageBytes;
+      _imageName = payload.imageName;
+      _widthController.text = formatCompactNumber(payload.widthMeters);
+      _heightController.text = formatCompactNumber(payload.heightMeters);
+      _notesController.text = payload.notes;
+      _result = null;
+      _errorMessage = null;
+      _isMissingOrInvalidKeyError = false;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Dizainas ir matmenys perkelti iš „DI Dizaineris“. Paspauskite „Skaičiuoti preliminarią kainą“.',
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   double? _parsePositiveMetric(String raw) {
@@ -104,7 +135,7 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
         builder: (context) => const SettingsScreen(),
       ),
     );
-    await SettingsService.loadGeminiApiKey();
+    await SettingsService.loadAllSettings();
     if (mounted && _isMissingOrInvalidKeyError) {
       setState(() {
         _errorMessage = null;
@@ -113,7 +144,7 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
     }
   }
 
-  Future<void> _showMissingApiKeyDialog() async {
+  Future<void> _showMissingApiKeyDialog(AiAnalysisProvider provider) async {
     final openSettings = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -122,16 +153,16 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
           borderRadius: BorderRadius.circular(20),
           side: const BorderSide(color: AppColors.border),
         ),
-        title: const Row(
+        title: Row(
           children: [
-            Icon(Icons.key_rounded, color: AppColors.accent),
-            SizedBox(width: 10),
-            Expanded(child: Text('Reikalingas Gemini API raktas')),
+            const Icon(Icons.key_rounded, color: AppColors.accent),
+            const SizedBox(width: 10),
+            Expanded(child: Text('Reikalingas ${provider.label} API raktas')),
           ],
         ),
-        content: const Text(
-          'Kad DI galėtų analizuoti nuotraukas ir eskizus, pirmiausia įveskite savo Gemini API raktą Nustatymuose.',
-          style: TextStyle(
+        content: Text(
+          'Kad DI galėtų analizuoti nuotraukas ir eskizus, pirmiausia įveskite savo ${provider.label} API raktą Nustatymuose.',
+          style: const TextStyle(
             fontSize: 14,
             height: 1.45,
             color: AppColors.textSecondary,
@@ -181,18 +212,18 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
       return;
     }
 
-    final apiKey = await SettingsService.loadGeminiApiKey();
+    final settings = await SettingsService.loadAllSettings();
     if (!mounted) {
       return;
     }
 
-    if (apiKey.isEmpty) {
+    if (settings.activeAnalysisApiKey.isEmpty) {
       setState(() {
         _errorMessage =
-            'Neįvestas Gemini API raktas. Įveskite jį Nustatymuose, kad galėtumėte pradėti analizę.';
+            'Neįvestas ${settings.analysisProvider.label} API raktas. Įveskite jį Nustatymuose, kad galėtumėte pradėti analizę.';
         _isMissingOrInvalidKeyError = true;
       });
-      await _showMissingApiKeyDialog();
+      await _showMissingApiKeyDialog(settings.analysisProvider);
       return;
     }
 
@@ -211,8 +242,8 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
     try {
       final mimeType =
           GeminiPhotoService.detectMimeType(_imageName, _imageBytes!);
-      final result = await GeminiPhotoService.analyzePhoto(
-        apiKey: apiKey,
+      final result = await GeminiPhotoService.analyzePhotoWithSettings(
+        settings: settings,
         imageBytes: _imageBytes!,
         mimeType: mimeType,
         widthMeters: width,
@@ -314,6 +345,57 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Aktyvaus analizės tiekėjo etiketė (paspaudus atidaro Nustatymus)
+              ValueListenableBuilder<AiSettings>(
+                valueListenable: SettingsService.settingsNotifier,
+                builder: (context, settings, _) {
+                  return Align(
+                    alignment: Alignment.centerLeft,
+                    child: InkWell(
+                      onTap: _openSettings,
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.surface,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: AppColors.border),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.tune_rounded,
+                              size: 14,
+                              color: AppColors.accent,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Analizė: ${settings.analysisProvider.label}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            const Icon(
+                              Icons.chevron_right_rounded,
+                              size: 16,
+                              color: AppColors.textSecondary,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 12),
+
               // 1. Du aiškūs mygtukai viršuje: Fotografuoti ir Įkelti foto / DI dizainą
               Row(
                 children: [

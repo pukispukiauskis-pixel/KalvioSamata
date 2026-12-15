@@ -3,6 +3,9 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:image/image.dart' as img;
 import 'package:kalvio_samata/data/metals_catalog.dart';
 import 'package:kalvio_samata/main.dart';
 import 'package:kalvio_samata/models/design_config.dart';
@@ -12,7 +15,9 @@ import 'package:kalvio_samata/models/ornament.dart';
 import 'package:kalvio_samata/models/placed_metal.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
 import 'package:kalvio_samata/services/design_to_estimate_builder.dart';
+import 'package:kalvio_samata/services/di_foto_handoff.dart';
 import 'package:kalvio_samata/services/gemini_photo_service.dart';
+import 'package:kalvio_samata/services/image_generation_service.dart';
 import 'package:kalvio_samata/services/metals_store.dart';
 import 'package:kalvio_samata/services/settings_service.dart';
 import 'package:kalvio_samata/widgets/ornament_painter.dart';
@@ -31,6 +36,9 @@ void main() {
       buildSignature: '',
     );
     AppUpdateService.currentVersionNotifier.value = '';
+    SettingsService.settingsNotifier.value = const AiSettings();
+    SettingsService.hasApiKeyNotifier.value = false;
+    DiFotoHandoff.pendingPayload.value = null;
     MetalsStore.instance.resetForTest();
   });
 
@@ -624,10 +632,10 @@ void main() {
     expect(find.text('Nustatymai'), findsOneWidget);
     expect(find.text('Gemini API raktas'), findsOneWidget);
 
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Gemini API raktas'),
-      'test-gemini-key-12345',
-    );
+    final geminiField = find.widgetWithText(TextField, 'Gemini API raktas');
+    await tester.ensureVisible(geminiField);
+    await tester.pumpAndSettle();
+    await tester.enterText(geminiField, 'test-gemini-key-12345');
     await tester.tap(find.text('Išsaugoti'));
     await tester.pumpAndSettle();
 
@@ -927,6 +935,255 @@ void main() {
 
     expect(find.text('Redaguoti sąmatą'), findsOneWidget);
     expect(find.text('Juosta 40x4'), findsOneWidget);
+  });
+
+  test('SettingsService persists both AI blocks, trims keys, and applies defaults', () async {
+    final defaults = await SettingsService.loadAllSettings();
+    expect(defaults.analysisProvider, AiAnalysisProvider.gemini);
+    expect(defaults.geminiAnalysisModel, 'gemini-2.5-flash');
+    expect(defaults.imageGenProvider, ImageGenProvider.geminiNanoBanana);
+    expect(defaults.geminiImageModel, 'gemini-2.5-flash-image');
+    expect(defaults.fluxModel, 'fal-ai/flux/schnell');
+
+    await SettingsService.saveAllSettings(
+      const AiSettings(
+        analysisProvider: AiAnalysisProvider.openai,
+        geminiApiKey: '  AIza-test-key  ',
+        geminiAnalysisModel: 'gemini-2.5-pro',
+        openaiApiKey: '  sk-openai-123  ',
+        openaiAnalysisModel: 'gpt-4o',
+        anthropicApiKey: '  sk-ant-999  ',
+        anthropicAnalysisModel: 'claude-sonnet-4-20250514',
+        imageGenProvider: ImageGenProvider.fluxFal,
+        geminiImageModel: 'gemini-2.5-flash-image',
+        falApiKey: '  fal-secret-key  ',
+        fluxModel: 'fal-ai/flux/dev',
+      ),
+    );
+
+    final loaded = await SettingsService.loadAllSettings();
+    expect(loaded.analysisProvider, AiAnalysisProvider.openai);
+    expect(loaded.geminiApiKey, 'AIza-test-key');
+    expect(loaded.openaiApiKey, 'sk-openai-123');
+    expect(loaded.anthropicApiKey, 'sk-ant-999');
+    expect(loaded.imageGenProvider, ImageGenProvider.fluxFal);
+    expect(loaded.falApiKey, 'fal-secret-key');
+    expect(loaded.fluxModel, 'fal-ai/flux/dev');
+    expect(loaded.activeImageGenApiKey, 'fal-secret-key');
+    expect(loaded.activeImageGenModel, 'fal-ai/flux/dev');
+  });
+
+  test(
+    'ImageGenerationService resizes yard photo <=1024px JPEG, calls Gemini Nano Banana and FLUX fal.ai, and formats errors',
+    () async {
+      // 1. Yard photo resize test (1600x800 PNG -> <=1024px JPEG)
+      final bigImage = img.Image(width: 1600, height: 800);
+      img.fill(bigImage, color: img.ColorRgb8(40, 60, 90));
+      final rawPng = Uint8List.fromList(img.encodePng(bigImage));
+
+      final resizedJpeg = ImageGenerationService.prepareYardPhotoJpeg(rawPng);
+      expect(resizedJpeg[0], 0xFF);
+      expect(resizedJpeg[1], 0xD8);
+      final decodedResized = img.decodeImage(resizedJpeg)!;
+      expect(decodedResized.width, 1024);
+      expect(decodedResized.height, 512);
+
+      // Small sample PNG to simulate API image output
+      final tinyImg = img.Image(width: 32, height: 24);
+      img.fill(tinyImg, color: img.ColorRgb8(20, 20, 20));
+      final tinyPng = Uint8List.fromList(img.encodePng(tinyImg));
+
+      // 2. Gemini Nano Banana HTTP POST test (with yard photo inlineData)
+      Uri? capturedGeminiUri;
+      Map<String, dynamic>? capturedGeminiBody;
+      final geminiMock = MockClient((request) async {
+        capturedGeminiUri = request.url;
+        capturedGeminiBody =
+            jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'inlineData': {
+                        'mimeType': 'image/png',
+                        'data': base64Encode(tinyPng),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final geminiResult = await ImageGenerationService.generateDesign(
+        settings: const AiSettings(
+          geminiApiKey: 'AIza-demo',
+          imageGenProvider: ImageGenProvider.geminiNanoBanana,
+          geminiImageModel: 'gemini-2.5-flash-image',
+        ),
+        productType: DesignerProductType.doubleGate,
+        widthMeters: 4.0,
+        heightMeters: 1.8,
+        complexity: DesignComplexity.luxury,
+        description: 'su arka, rozetės, ietigaliai',
+        yardPhotoRawBytes: rawPng,
+        client: geminiMock,
+      );
+
+      expect(
+        capturedGeminiUri.toString(),
+        contains('models/gemini-2.5-flash-image:generateContent?key=AIza-demo'),
+      );
+      final genConfig =
+          capturedGeminiBody!['generationConfig'] as Map<String, dynamic>;
+      expect(genConfig['responseModalities'], ['IMAGE', 'TEXT']);
+      final contents = capturedGeminiBody!['contents'] as List<dynamic>;
+      final parts =
+          (contents.first as Map<String, dynamic>)['parts'] as List<dynamic>;
+      expect(parts.length, 2); // text + inlineData yard photo
+      expect(geminiResult.jpegBytes[0], 0xFF);
+      expect(geminiResult.jpegBytes[1], 0xD8);
+      expect(geminiResult.fileName.endsWith('.jpg'), isTrue);
+
+      // 3. FLUX (fal.ai) HTTP POST + JPEG download test
+      Uri? capturedFalUri;
+      String? capturedAuthHeader;
+      Map<String, dynamic>? capturedFalBody;
+      final falMock = MockClient((request) async {
+        if (request.method == 'POST') {
+          capturedFalUri = request.url;
+          capturedAuthHeader = request.headers['Authorization'];
+          capturedFalBody = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            jsonEncode({
+              'images': [
+                {'url': 'https://cdn.fal.media/generated_gate.png'},
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response.bytes(tinyPng, 200);
+      });
+
+      final fluxResult = await ImageGenerationService.generateDesign(
+        settings: const AiSettings(
+          imageGenProvider: ImageGenProvider.fluxFal,
+          falApiKey: 'fal-key-777',
+          fluxModel: 'fal-ai/flux/schnell',
+        ),
+        productType: DesignerProductType.slidingGate,
+        widthMeters: 4.5,
+        heightMeters: 1.8,
+        complexity: DesignComplexity.economical,
+        description: 'juoda matinė spalva',
+        client: falMock,
+      );
+
+      expect(
+        capturedFalUri.toString(),
+        'https://fal.run/fal-ai/flux/schnell',
+      );
+      expect(capturedAuthHeader, 'Key fal-key-777');
+      expect(capturedFalBody!['image_size'], 'landscape_4_3');
+      expect(capturedFalBody!['num_images'], 1);
+      expect(fluxResult.jpegBytes[0], 0xFF);
+      expect(fluxResult.jpegBytes[1], 0xD8);
+
+      // 4. Error formatting includes provider name, HTTP status code, and server message
+      final errMock = MockClient((request) async {
+        return http.Response(
+          jsonEncode({'detail': 'Invalid fal.ai API key'}),
+          401,
+        );
+      });
+      expect(
+        () => ImageGenerationService.generateDesign(
+          settings: const AiSettings(
+            imageGenProvider: ImageGenProvider.fluxFal,
+            falApiKey: 'bad-key',
+          ),
+          productType: DesignerProductType.fence,
+          widthMeters: 2.5,
+          heightMeters: 1.5,
+          complexity: DesignComplexity.medium,
+          description: '',
+          client: errMock,
+        ),
+        throwsA(
+          isA<ImageGenerationException>().having(
+            (e) => e.toDisplayMessage(),
+            'displayMessage',
+            allOf(
+              contains('FLUX (fal.ai)'),
+              contains('HTTP 401'),
+              contains('Invalid fal.ai API key'),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  testWidgets('DI Dizaineris displays active generator chip and syncs with Settings blocks', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      const KalvioSamataApp(enableAutoUpdateCheck: false),
+    );
+    await tester.pumpAndSettle();
+
+    // Open DI Dizaineris tab
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('DI Dizaineris'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Generatorius: Google Gemini (Nano Banana)'),
+      findsOneWidget,
+    );
+    expect(find.text('Dvivėriai vartai'), findsOneWidget);
+    expect(find.text('Stumdomi vartai'), findsOneWidget);
+    expect(find.text('Ekonomiškas'), findsOneWidget);
+    expect(find.text('Vidutinis'), findsOneWidget);
+    expect(find.text('Prabangus'), findsOneWidget);
+    expect(find.text('+ Kliento kiemo foto (nebūtina)'), findsOneWidget);
+    expect(find.text('Generuoti dizainą (JPEG)'), findsOneWidget);
+
+    // Tap active generator chip -> opens SettingsScreen directly
+    await tester.tap(find.text('Generatorius: Google Gemini (Nano Banana)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('DI Analizė ir Sąmata'), findsOneWidget);
+
+    // Scroll down to Block 2 and switch active generator to FLUX (fal.ai)
+    final fluxOption = find.text('FLUX (fal.ai)').first;
+    await tester.ensureVisible(fluxOption);
+    await tester.pumpAndSettle();
+    await tester.tap(fluxOption);
+    await tester.pumpAndSettle();
+
+    final falKeyField = find.widgetWithText(TextField, 'fal.ai API raktas');
+    await tester.ensureVisible(falKeyField);
+    await tester.pumpAndSettle();
+    await tester.enterText(falKeyField, 'fal-live-test-key');
+    await tester.tap(find.text('Išsaugoti'));
+    await tester.pumpAndSettle();
+
+    // Return to DI Dizaineris and verify generator badge updated live
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Generatorius: FLUX (fal.ai)'), findsOneWidget);
   });
 
   testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (
