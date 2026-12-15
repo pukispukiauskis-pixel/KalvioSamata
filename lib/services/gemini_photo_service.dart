@@ -96,22 +96,21 @@ class DiPhotoAnalysisResult {
 
     final laborMin = _toDouble(json['darbo_kaina_nuo']);
     final laborMax = _toDouble(json['darbo_kaina_iki']);
+    final safeLaborMax = laborMax >= laborMin ? laborMax : laborMin;
     final materialsSum = materials.fold<double>(0.0, (s, m) => s + m.costEur);
 
-    final rawTotalMin = _toDouble(json['bendra_kaina_nuo']);
-    final rawTotalMax = _toDouble(json['bendra_kaina_iki']);
-    final totalMin = rawTotalMin > 0 ? rawTotalMin : materialsSum + laborMin;
-    final totalMax = rawTotalMax > 0
-        ? rawTotalMax
-        : (materialsSum + (laborMax >= laborMin ? laborMax : laborMin));
+    // Always compute final price mathematically in code so no item (e.g. lock/hardware)
+    // can ever be dropped by AI arithmetic: (materials + laborMin) .. (materials + laborMax).
+    final totalMin = materialsSum + laborMin;
+    final totalMax = materialsSum + safeLaborMax;
 
     return DiPhotoAnalysisResult(
       description: (json['aprasymas'] as String?)?.trim() ?? '',
       materials: materials,
       laborCostMin: laborMin,
-      laborCostMax: laborMax >= laborMin ? laborMax : laborMin,
+      laborCostMax: safeLaborMax,
       totalCostMin: totalMin,
-      totalCostMax: totalMax >= totalMin ? totalMax : totalMin,
+      totalCostMax: totalMax,
     );
   }
 

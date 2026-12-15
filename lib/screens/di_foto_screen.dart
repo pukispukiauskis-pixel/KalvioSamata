@@ -3,12 +3,10 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
-import '../services/design_2d_extractor_service.dart';
-import '../services/design_2d_handoff.dart';
+import '../services/blueprint_1to1_service.dart';
 import '../services/di_foto_handoff.dart';
 import '../services/estimate_storage.dart';
 import '../services/gemini_photo_service.dart';
-import '../services/image_generation_service.dart';
 import '../services/metals_store.dart';
 import '../services/project_media_service.dart';
 import '../services/settings_service.dart';
@@ -16,6 +14,7 @@ import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_version_badge.dart';
+import 'blueprint_1to1_screen.dart';
 import 'samata_editor_screen.dart';
 import 'settings_screen.dart';
 
@@ -337,25 +336,7 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
     );
   }
 
-  DesignerProductType _inferProductTypeHint() {
-    final combined =
-        '${_notesController.text} ${_result?.description ?? ''}'.toLowerCase();
-    if (combined.contains('stumdom') || combined.contains('gembin')) {
-      return DesignerProductType.slidingGate;
-    }
-    if (combined.contains('vartel')) {
-      return DesignerProductType.wicketGate;
-    }
-    if (combined.contains('tvor')) {
-      return DesignerProductType.fence;
-    }
-    if (combined.contains('balkon') || combined.contains('turėkl')) {
-      return DesignerProductType.balcony;
-    }
-    return DesignerProductType.doubleGate;
-  }
-
-  Future<void> _transferTo2DBlueprint() async {
+  Future<void> _createBlueprint1To1() async {
     if (_imageBytes == null || _isExtracting2D) {
       return;
     }
@@ -378,13 +359,18 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
     if (!mounted) {
       return;
     }
-    if (settings.activeAnalysisApiKey.isEmpty) {
+    if (settings.geminiApiKey.trim().isEmpty) {
       setState(() {
         _errorMessage =
-            'Neįvestas ${settings.analysisProvider.label} API raktas. Įveskite jį Nustatymuose.';
+            '1:1 Blueprint generavimui reikalingas Gemini API raktas (Nano Banana). Įveskite jį Nustatymuose.';
         _isMissingOrInvalidKeyError = true;
       });
-      await _showMissingApiKeyDialog(settings.analysisProvider);
+      await _showMissingApiKeyDialog(AiAnalysisProvider.gemini);
+      return;
+    }
+
+    await MetalsStore.instance.ensureLoaded();
+    if (!mounted) {
       return;
     }
 
@@ -395,37 +381,27 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
     });
 
     try {
-      final extracted = await Design2DExtractorService.extractLayoutFromImage(
+      final bpResult = await Blueprint1To1Service.generateBlueprint1To1(
         settings: settings,
-        imageBytes: _imageBytes!,
-        hintProductType: _inferProductTypeHint(),
+        sourceImageBytes: _imageBytes!,
         widthMeters: width,
         heightMeters: height,
+        title: _notesController.text.trim().isNotEmpty
+            ? _notesController.text.trim()
+            : 'Kalvystės gaminys',
+        store: MetalsStore.instance,
       );
 
       if (!mounted) {
         return;
       }
 
-      final tracingJpeg =
-          ImageGenerationService.prepareYardPhotoJpeg(_imageBytes!);
-      await ProjectMediaService.recordAiDesign(tracingJpeg);
-
-      if (!mounted) {
-        return;
-      }
-
-      Design2DHandoff.sendToDizainas(
-        Design2DTransferPayload(
-          config: extracted.config,
-          ornaments: extracted.ornaments,
-          tracingImageBytes: tracingJpeg,
-          viewMode: DesignCanvasViewMode.workshop,
-          tracingOpacity: 0.42,
-          sourceLabel: 'DI Foto',
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (context) => Blueprint1To1Screen(result: bpResult),
         ),
       );
-    } on Design2DExtractionException catch (error) {
+    } on Blueprint1To1Exception catch (error) {
       if (!mounted) {
         return;
       }
@@ -438,7 +414,7 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
         return;
       }
       setState(() {
-        _errorMessage = 'Nepavyko perkelti į 2D brėžinį: $error';
+        _errorMessage = 'Nepavyko sukurti 1:1 Blueprint brėžinio: $error';
       });
     } finally {
       if (mounted) {
@@ -822,14 +798,14 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
                 ),
               ],
 
-              // 6. DI Analizės rezultatai + mygtukai „Perkelti į sąmatą“ ir „Perkelti į 2D brėžinį“
+              // 6. DI Analizės rezultatai + mygtukai „Perkelti į sąmatą“ ir „Sukurti 1:1 Blueprint brėžinį“
               if (_result != null && !_isAnalyzing) ...[
                 const SizedBox(height: 18),
                 _AnalysisResultSection(
                   result: _result!,
                   isExtracting2D: _isExtracting2D,
                   onTransferToEstimate: _transferToEstimate,
-                  onTransferTo2D: _transferTo2DBlueprint,
+                  onTransferTo2D: _createBlueprint1To1,
                 ),
               ],
             ],
@@ -1003,7 +979,7 @@ class _AnalysisResultSection extends StatelessWidget {
                       SizedBox(width: 12),
                       Expanded(
                         child: Text(
-                          'DI sudėlioja 2D brėžinio detales...',
+                          'Kuriamas 1:1 techninis brėžinys...',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
@@ -1031,7 +1007,7 @@ class _AnalysisResultSection extends StatelessWidget {
                   ),
                   icon: const Icon(Icons.architecture_rounded, size: 20),
                   label: const Text(
-                    'Perkelti į 2D brėžinį',
+                    'Sukurti 1:1 Blueprint brėžinį',
                     style: TextStyle(
                       fontSize: 15,
                       fontWeight: FontWeight.w800,

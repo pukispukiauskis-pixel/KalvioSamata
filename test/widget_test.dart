@@ -14,8 +14,10 @@ import 'package:kalvio_samata/models/estimate.dart';
 import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/models/ornament.dart';
 import 'package:kalvio_samata/models/placed_metal.dart';
+import 'package:kalvio_samata/screens/blueprint_1to1_screen.dart';
 import 'package:kalvio_samata/screens/pjovimo_ziniarastis_screen.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
+import 'package:kalvio_samata/services/blueprint_1to1_service.dart';
 import 'package:kalvio_samata/services/cutting_optimizer.dart';
 import 'package:kalvio_samata/services/design_2d_extractor_service.dart';
 import 'package:kalvio_samata/services/design_2d_handoff.dart';
@@ -1301,7 +1303,7 @@ void main() {
   );
 
   testWidgets(
-    'Dizainas toggles Dirbtuvė / Blueprint modes and receives 2D handoff with tracing overlay',
+    'Dizainas toggles Dirbtuvė / Blueprint modes while preserving ornaments',
     (WidgetTester tester) async {
       await tester.pumpWidget(
         const KalvioSamataApp(enableAutoUpdateCheck: false),
@@ -1320,75 +1322,20 @@ void main() {
       expect(find.text('Dirbtuvė'), findsOneWidget);
       expect(find.text('Blueprint'), findsOneWidget);
 
-      // Scroll horizontal tool bar slightly to reveal "+ Kalkė iš galerijos"
-      await tester.dragFrom(const Offset(700, 121), const Offset(-260, 0));
+      // Add an ornament, toggle to Blueprint and back -> ornament remains intact
+      await tester.tap(find.text('+ Ornamentai'));
       await tester.pumpAndSettle();
-      expect(find.text('+ Kalkė iš galerijos'), findsOneWidget);
-
-      // Scroll back to reveal Dirbtuvė / Blueprint pill
-      await tester.dragFrom(const Offset(120, 121), const Offset(260, 0));
+      await tester.tap(find.text('Rozetė'));
       await tester.pumpAndSettle();
+      expect(find.text('1 vnt.'), findsOneWidget);
 
-      // Toggle to Blueprint mode and back to Dirbtuvė
       await tester.tap(find.text('Blueprint'));
       await tester.pumpAndSettle();
+      expect(find.text('1 vnt.'), findsOneWidget);
+
       await tester.tap(find.text('Dirbtuvė'));
       await tester.pumpAndSettle();
-
-      // Send a 2D handoff payload (simulating "Perkelti į 2D brėžinį" from DI Dizaineris)
-      final sampleImg = img.Image(width: 32, height: 24);
-      img.fill(sampleImg, color: img.ColorRgb8(50, 70, 90));
-      final sampleJpeg = Uint8List.fromList(img.encodeJpg(sampleImg));
-
-      Design2DHandoff.sendToDizainas(
-        Design2DTransferPayload(
-          config: const DesignConfig(
-            template: DesignTemplate.doubleGate,
-            widthMeters: 4.0,
-            heightMeters: 1.8,
-            topShape: TopShape.arch,
-            archOffsetMeters: 0.25,
-            hasUnderArchStrip: true,
-            underArchOffsetMeters: 0.18,
-          ),
-          ornaments: const [
-            PlacedOrnament(
-              id: 'o1',
-              type: OrnamentType.rosette,
-              centerXMeters: 1.0,
-              centerYMeters: 0.9,
-              widthMeters: 0.36,
-              heightMeters: 0.36,
-            ),
-            PlacedOrnament(
-              id: 'o2',
-              type: OrnamentType.rosette,
-              centerXMeters: 3.0,
-              centerYMeters: 0.9,
-              widthMeters: 0.36,
-              heightMeters: 0.36,
-            ),
-          ],
-          tracingImageBytes: sampleJpeg,
-          tracingOpacity: 0.45,
-        ),
-      );
-
-      // Allow async ui.instantiateImageCodec to finish decoding the tracing JPEG
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-      });
-      await tester.pumpAndSettle();
-
-      // Verify tracing control bar ("Kalkė" + 45%) and 2 ornaments loaded
-      expect(find.text('Kalkė'), findsOneWidget);
-      expect(find.text('45%'), findsOneWidget);
-      expect(find.text('2 vnt.'), findsOneWidget);
-
-      // Toggle to Blueprint mode while keeping all elements intact
-      await tester.tap(find.text('Blueprint'));
-      await tester.pumpAndSettle();
-      expect(find.text('2 vnt.'), findsOneWidget);
+      expect(find.text('1 vnt.'), findsOneWidget);
     },
   );
 
@@ -1934,6 +1881,219 @@ void main() {
         scrollable: find.byType(Scrollable).last,
       );
       expect(find.text('Perkami elementai (vnt.)'), findsOneWidget);
+    },
+  );
+
+  test(
+    'DI Foto computes final price mathematically in code (materials + labor) ignoring faulty AI totals',
+    () {
+      final responseJson = jsonEncode({
+        'candidates': [
+          {
+            'content': {
+              'parts': [
+                {
+                  'text': jsonEncode({
+                    'aprasymas': 'Varteliai su spyna.',
+                    'medziagos': [
+                      {
+                        'pavadinimas': '40x40x2 vamzdis',
+                        'kiekis': 6.0,
+                        'vienetas': 'm',
+                        'svoris_kg': 13.86,
+                        'kaina_eur': 18.00,
+                      },
+                      {
+                        'pavadinimas': 'Vartelių spynos komplektas su dėžute',
+                        'kiekis': 1.0,
+                        'vienetas': 'vnt.',
+                        'svoris_kg': 1.50,
+                        'kaina_eur': 65.00,
+                      },
+                    ],
+                    'darbo_kaina_nuo': 150.0,
+                    'darbo_kaina_iki': 200.0,
+                    // Intentionally faulty AI totals that forgot the 65 € lock!
+                    'bendra_kaina_nuo': 168.0,
+                    'bendra_kaina_iki': 218.0,
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+      final parsed = GeminiPhotoService.parseGeminiResponse(responseJson);
+      expect(parsed.totalMaterialsCostEur, closeTo(83.0, 0.01));
+      expect(parsed.totalCostMin, closeTo(233.0, 0.01));
+      expect(parsed.totalCostMax, closeTo(283.0, 0.01));
+    },
+  );
+
+  test(
+    'Blueprint1To1Service computes 1:1 mm ruler distances and calls Nano Banana + active AI hotspots',
+    () async {
+      await MetalsStore.instance.ensureLoaded();
+
+      // Exact 1:1 millimeter math: 0.25 of 4.0m = 1000 mm, 0.50 of 1.5m = 750 mm -> hypot = 1250 mm
+      expect(
+        Blueprint1To1Service.computeDistanceMm(
+          x1: 0.10,
+          y1: 0.20,
+          x2: 0.35,
+          y2: 0.70,
+          widthMeters: 4.0,
+          heightMeters: 1.5,
+        ),
+        1250,
+      );
+
+      final sampleImg = img.Image(width: 48, height: 32);
+      img.fill(sampleImg, color: img.ColorRgb8(13, 43, 78));
+      final samplePng = Uint8List.fromList(img.encodePng(sampleImg));
+      final sampleJpeg = Uint8List.fromList(img.encodeJpg(sampleImg));
+
+      final mockClient = MockClient((request) async {
+        final url = request.url.toString();
+        if (url.contains('gemini-2.5-flash-image')) {
+          return http.Response(
+            jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {
+                        'inlineData': {
+                          'mimeType': 'image/png',
+                          'data': base64Encode(samplePng),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {
+                      'text': jsonEncode({
+                        'taskai': [
+                          {
+                            'pavadinimas': 'Rėmas',
+                            'matmuo_mm': 2000,
+                            'metalas': '50x50x2 vamzdis',
+                            'x': 0.10,
+                            'y': 0.50,
+                          },
+                          {
+                            'pavadinimas': 'Spyna',
+                            'matmuo_mm': 1000,
+                            'metalas': 'Spynos dėžutė',
+                            'x': 0.52,
+                            'y': 0.55,
+                          },
+                        ],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final result = await Blueprint1To1Service.generateBlueprint1To1(
+        settings: const AiSettings(
+          geminiApiKey: 'AIza-demo',
+          geminiImageModel: 'gemini-2.5-flash-image',
+          analysisProvider: AiAnalysisProvider.gemini,
+          geminiAnalysisModel: 'gemini-2.5-flash',
+        ),
+        sourceImageBytes: sampleJpeg,
+        widthMeters: 4.0,
+        heightMeters: 1.5,
+        title: 'Dvivėriai vartai',
+        store: MetalsStore.instance,
+        client: mockClient,
+      );
+
+      expect(result.widthMm, 4000);
+      expect(result.heightMm, 1500);
+      expect(result.hotspots.length, 2);
+      expect(result.hotspots.first.formattedSummary, 'Rėmas: 50x50x2 vamzdis | 2000 mm');
+    },
+  );
+
+  testWidgets(
+    'Blueprint1To1Screen displays 1:1 scale, toggles Finger Ruler & hotspots, and pins measurements',
+    (WidgetTester tester) async {
+      final sampleImg = img.Image(width: 64, height: 32);
+      img.fill(sampleImg, color: img.ColorRgb8(13, 43, 78));
+      final samplePng = Uint8List.fromList(img.encodePng(sampleImg));
+
+      final bpResult = Blueprint1To1Result(
+        blueprintImageBytes: samplePng,
+        originalPhotoBytes: samplePng,
+        widthMeters: 4.0,
+        heightMeters: 1.5,
+        title: 'Dvivėriai vartai',
+        hotspots: const [
+          BlueprintHotspot(
+            id: 'h1',
+            name: 'Rėmas',
+            dimensionMm: 2000,
+            metal: '50x50x2 vamzdis',
+            relX: 0.15,
+            relY: 0.50,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Blueprint1To1Screen(result: bpResult),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('1:1 Blueprint brėžinys'), findsOneWidget);
+      expect(find.textContaining('4000 mm × 1500 mm'), findsOneWidget);
+      expect(find.text('Liniuotė'), findsOneWidget);
+      expect(find.text('Taškai įjungti'), findsOneWidget);
+      expect(find.text('Išsaugoti brėžinį PDF pasiūlymui'), findsOneWidget);
+
+      // Toggle hotspots off & on
+      await tester.tap(find.text('Taškai įjungti'));
+      await tester.pumpAndSettle();
+      expect(find.text('Taškai paslėpti'), findsOneWidget);
+
+      // Enable Finger Ruler and drag between two points on canvas
+      await tester.tap(find.text('Liniuotė'));
+      await tester.pumpAndSettle();
+      await tester.dragFrom(const Offset(220, 260), const Offset(160, 0));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Prisegti ant brėžinio'), findsOneWidget);
+      expect(find.text('+ Į pjovimo žiniaraštį'), findsOneWidget);
+
+      // Pin measurement -> "Išvalyti prisegtus matmenis" appears
+      await tester.tap(find.text('Prisegti ant brėžinio'));
+      await tester.pumpAndSettle();
+      expect(find.text('Išvalyti prisegtus matmenis'), findsOneWidget);
+
+      await tester.tap(find.text('Išvalyti prisegtus matmenis'));
+      await tester.pumpAndSettle();
+      expect(find.text('Išvalyti prisegtus matmenis'), findsNothing);
     },
   );
 

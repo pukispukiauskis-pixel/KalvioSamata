@@ -3,16 +3,17 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
-import '../services/design_2d_extractor_service.dart';
-import '../services/design_2d_handoff.dart';
+import '../services/blueprint_1to1_service.dart';
 import '../services/di_foto_handoff.dart';
 import '../services/image_generation_service.dart';
+import '../services/metals_store.dart';
 import '../services/project_media_service.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_version_badge.dart';
+import 'blueprint_1to1_screen.dart';
 import 'settings_screen.dart';
 
 class DiDizainerisScreen extends StatefulWidget {
@@ -428,7 +429,7 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
     );
   }
 
-  Future<void> _transferTo2DBlueprint() async {
+  Future<void> _createBlueprint1To1() async {
     final generated = _generatedImage;
     if (generated == null || _isExtracting2D) {
       return;
@@ -439,55 +440,18 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
       return;
     }
 
-    if (settings.activeAnalysisApiKey.isEmpty) {
+    if (settings.geminiApiKey.trim().isEmpty) {
       setState(() {
         _errorMessage =
-            '${settings.analysisProvider.label}: neįvestas analizės API raktas 2D brėžinio išskaidymui. Įveskite jį Nustatymuose.';
+            '1:1 Blueprint generavimui reikalingas Gemini API raktas (Nano Banana). Įveskite jį Nustatymuose.';
         _isAuthError = true;
       });
-      final open = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          backgroundColor: AppColors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: const BorderSide(color: AppColors.border),
-          ),
-          title: Row(
-            children: [
-              const Icon(Icons.key_rounded, color: AppColors.accent),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Reikalingas ${settings.analysisProvider.label} API raktas',
-                ),
-              ),
-            ],
-          ),
-          content: Text(
-            'Kad DI galėtų išskaidyti nuotrauką į redaguojamą 2D brėžinį, įveskite aktyvaus analizės tiekėjo (${settings.analysisProvider.label}) API raktą Nustatymuose.',
-            style: const TextStyle(
-              fontSize: 14,
-              height: 1.45,
-              color: AppColors.textSecondary,
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('Vėliau'),
-            ),
-            FilledButton.icon(
-              onPressed: () => Navigator.of(context).pop(true),
-              icon: const Icon(Icons.settings_outlined, size: 18),
-              label: const Text('Atidaryti nustatymus'),
-            ),
-          ],
-        ),
-      );
-      if (open == true && mounted) {
-        await _openSettings();
-      }
+      await _showMissingKeyDialog(ImageGenProvider.geminiNanoBanana);
+      return;
+    }
+
+    await MetalsStore.instance.ensureLoaded();
+    if (!mounted) {
       return;
     }
 
@@ -503,31 +467,25 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
     });
 
     try {
-      final extracted = await Design2DExtractorService.extractLayoutFromImage(
+      final bpResult = await Blueprint1To1Service.generateBlueprint1To1(
         settings: settings,
-        imageBytes: generated.jpegBytes,
-        hintProductType: _productType,
+        sourceImageBytes: generated.jpegBytes,
         widthMeters: width,
         heightMeters: height,
+        title: _productType.label,
+        store: MetalsStore.instance,
       );
 
       if (!mounted) {
         return;
       }
 
-      final tracingJpeg =
-          ImageGenerationService.prepareYardPhotoJpeg(generated.jpegBytes);
-      Design2DHandoff.sendToDizainas(
-        Design2DTransferPayload(
-          config: extracted.config,
-          ornaments: extracted.ornaments,
-          tracingImageBytes: tracingJpeg,
-          viewMode: DesignCanvasViewMode.workshop,
-          tracingOpacity: 0.42,
-          sourceLabel: _productType.label,
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (context) => Blueprint1To1Screen(result: bpResult),
         ),
       );
-    } on Design2DExtractionException catch (error) {
+    } on Blueprint1To1Exception catch (error) {
       if (!mounted) {
         return;
       }
@@ -540,8 +498,7 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
         return;
       }
       setState(() {
-        _errorMessage =
-            '${settings.analysisProvider.label}: nepavyko perkelti į 2D brėžinį – $error';
+        _errorMessage = 'Nepavyko sukurti 1:1 Blueprint brėžinio: $error';
       });
     } finally {
       if (mounted) {
@@ -1188,7 +1145,7 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
                                     SizedBox(width: 12),
                                     Expanded(
                                       child: Text(
-                                        'DI sudėlioja 2D brėžinio detales...',
+                                        'Kuriamas 1:1 techninis brėžinys...',
                                         style: TextStyle(
                                           fontSize: 13,
                                           fontWeight: FontWeight.w700,
@@ -1201,12 +1158,13 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
                               )
                             else
                               FilledButton.icon(
-                                onPressed: _transferTo2DBlueprint,
+                                onPressed: _createBlueprint1To1,
                                 icon: const Icon(
                                   Icons.architecture_rounded,
                                   size: 19,
                                 ),
-                                label: const Text('Perkelti į 2D brėžinį'),
+                                label:
+                                    const Text('Sukurti 1:1 Blueprint brėžinį'),
                               ),
                             const SizedBox(height: 10),
                             OutlinedButton.icon(

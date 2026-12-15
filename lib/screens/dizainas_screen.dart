@@ -96,15 +96,10 @@ class _DizainasScreenState extends State<DizainasScreen> {
   void initState() {
     super.initState();
     _metalsStore.ensureLoaded();
-    Design2DHandoff.pendingPayload.addListener(_handleIncoming2DHandoff);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _handleIncoming2DHandoff();
-    });
   }
 
   @override
   void dispose() {
-    Design2DHandoff.pendingPayload.removeListener(_handleIncoming2DHandoff);
     _tracingImage?.dispose();
     _longPressTimer?.cancel();
     _transformationController.dispose();
@@ -138,39 +133,6 @@ class _DizainasScreenState extends State<DizainasScreen> {
         ),
       );
     }
-  }
-
-  Future<void> _handleIncoming2DHandoff() async {
-    final payload = Design2DHandoff.consume();
-    if (payload == null || !mounted) {
-      return;
-    }
-
-    setState(() {
-      _viewMode = payload.viewMode;
-      _config = payload.config;
-      _placedMetals.clear();
-      _ornaments
-        ..clear()
-        ..addAll(payload.ornaments);
-      _tracingOpacity = payload.tracingOpacity.clamp(0.10, 0.80);
-      _showTracingImage = true;
-      _clearSelection();
-    });
-    _resetView();
-    await _decodeAndSetTracingImage(payload.tracingImageBytes);
-
-    if (!mounted) {
-      return;
-    }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Brėžinys perkeltas (${payload.ornaments.length} orn.) su kalke fone. Visas detales galite redaguoti pirštu.',
-        ),
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
   }
 
   Future<void> _pickTracingImageFromGallery() async {
