@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import '../models/cutting_plan.dart';
 import '../models/estimate.dart';
 import '../models/metal_item.dart';
+import '../models/ornament.dart';
 import '../utils/formatters.dart';
 import 'metals_store.dart';
 
@@ -153,6 +154,161 @@ class _MutableBar {
 class CuttingOptimizer {
   CuttingOptimizer._();
 
+  static OrnamentType? matchOrnamentType(String metalId, String metalName) {
+    for (final t in OrnamentType.values) {
+      if (t.catalogMetalId == metalId) {
+        return t;
+      }
+    }
+    final lower = metalName.toLowerCase();
+    if (lower.contains('c-element')) return OrnamentType.cScroll;
+    if (lower.contains('dvigub') && lower.contains('s')) {
+      return OrnamentType.doubleSWave;
+    }
+    if (lower.contains('s-element')) return OrnamentType.sScroll;
+    if (lower.contains('žied') ||
+        lower.contains('zied') ||
+        lower.contains('apskrit')) {
+      return OrnamentType.circleRing;
+    }
+    if (lower.contains('rozet')) return OrnamentType.rosette;
+    if (lower.contains('ietigal')) return OrnamentType.spearhead;
+    if (lower.contains('krepš') ||
+        lower.contains('kreps') ||
+        lower.contains('kankor')) {
+      return OrnamentType.basket;
+    }
+    if (lower.contains('lapel')) return OrnamentType.forgedLeaf;
+    return null;
+  }
+
+  /// Extracts a sensible default cut chunk length (in meters) from an estimate's title
+  /// (e.g. "Dvivėriai vartai 4.0 x 1.8 m" -> 1.8 m), falling back to 2.0 m.
+  static double inferDefaultChunkMeters(
+    String title, {
+    required double stockLengthMeters,
+  }) {
+    final match = RegExp(
+      r'(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)',
+      caseSensitive: false,
+    ).firstMatch(title);
+    double chunk = 2.0;
+    if (match != null) {
+      final h = double.tryParse(match.group(2)!.replaceAll(',', '.'));
+      if (h != null && h >= 0.6 && h <= 2.5) {
+        chunk = h;
+      }
+    }
+    return math.min(chunk, math.max(0.5, stockLengthMeters - 0.05));
+  }
+
+  /// Failsafe hydration: guarantees every linear metal in [estimate.metals] has
+  /// concrete editable [CutPartSpec] entries (never 0 cuts!) and every ornament in
+  /// [estimate.metals] has an [EstimateOrnamentSpec] so the "Lankstau pats / Perku"
+  /// toggle works on manual, legacy, and DI Foto estimates alike.
+  static ({
+    List<CutPartSpec> cutParts,
+    List<EstimateOrnamentSpec> ornamentSpecs,
+  }) hydrateMissingCutsAndOrnaments({
+    required Estimate estimate,
+    required MetalsStore store,
+    double? stockLengthMeters,
+  }) {
+    final stockLen =
+        (stockLengthMeters ?? estimate.cuttingSettings.stockLengthMeters)
+            .clamp(0.5, 24.0);
+    final cutParts = List<CutPartSpec>.from(estimate.cutParts);
+    final ornamentSpecs = List<EstimateOrnamentSpec>.from(
+      estimate.ornamentSpecs,
+    );
+
+    final coveredLinearIds = cutParts.map((p) => p.metalId).toSet();
+    final coveredOrnamentTypes = ornamentSpecs.map((o) => o.type).toSet();
+
+    final defaultForgedBar = store.findById('solid_bar_12x12') ??
+        store.findById('flat_20x4') ??
+        (store.items.any((i) => i.unit == MetalUnit.meter)
+            ? store.items.firstWhere((i) => i.unit == MetalUnit.meter)
+            : null);
+
+    // Aggregate linear meters by metalId for any metal not yet in cutParts
+    final missingLinearTotals = <String, ({String name, double meters})>{};
+    for (final line in estimate.metals) {
+      if (line.metalUnit == MetalUnit.meter && line.effectiveUnits > 0.01) {
+        if (!coveredLinearIds.contains(line.metalId)) {
+          final prev = missingLinearTotals[line.metalId];
+          missingLinearTotals[line.metalId] = (
+            name: store.findById(line.metalId)?.name ?? line.metalName,
+            meters: (prev?.meters ?? 0.0) + line.effectiveUnits,
+          );
+        }
+      } else if (line.metalUnit == MetalUnit.piece && line.quantity >= 1) {
+        final ornType = matchOrnamentType(line.metalId, line.metalName);
+        if (ornType != null && !coveredOrnamentTypes.contains(ornType)) {
+          coveredOrnamentTypes.add(ornType);
+          ornamentSpecs.add(
+            EstimateOrnamentSpec(
+              id: 'auto_orn_${ornType.name}',
+              type: ornType,
+              widthMeters: ornType.defaultWidthMeters,
+              heightMeters: ornType.defaultHeightMeters,
+              quantity: line.quantity.round(),
+              mode: OrnamentProductionMode.defaultFor(ornType),
+              forgedMetalId: defaultForgedBar?.id ?? 'solid_bar_12x12',
+              forgedMetalName: defaultForgedBar?.name ?? 'Kvadratas 12x12',
+            ),
+          );
+        }
+      }
+    }
+
+    final chunkLen = (inferDefaultChunkMeters(
+              estimate.title,
+              stockLengthMeters: stockLen,
+            ) *
+            100)
+        .round() /
+        100.0;
+
+    int autoSeq = 0;
+    for (final entry in missingLinearTotals.entries) {
+      final totalM = entry.value.meters;
+      final fullCount = (totalM / chunkLen).floor();
+      final rem = ((totalM - fullCount * chunkLen) * 100).round() / 100.0;
+
+      if (fullCount > 0) {
+        autoSeq++;
+        cutParts.add(
+          CutPartSpec(
+            id: 'auto_cut_${entry.key}_$autoSeq',
+            metalId: entry.key,
+            metalName: entry.value.name,
+            lengthMeters: chunkLen,
+            quantity: fullCount,
+            label: 'Sąmatos atkarpa',
+            category: CutPartCategory.manual,
+          ),
+        );
+      }
+      if (rem > 0.02) {
+        autoSeq++;
+        cutParts.add(
+          CutPartSpec(
+            id: 'auto_cut_${entry.key}_$autoSeq',
+            metalId: entry.key,
+            metalName: entry.value.name,
+            lengthMeters: rem,
+            quantity: 1,
+            label: 'Sąmatos likutis',
+            category: CutPartCategory.manual,
+          ),
+        );
+      }
+    }
+
+    return (cutParts: cutParts, ornamentSpecs: ornamentSpecs);
+  }
+
   static CuttingOptimizationResult optimize({
     required Estimate estimate,
     required MetalsStore store,
@@ -164,6 +320,13 @@ class CuttingOptimizer {
             .clamp(0.5, 24.0);
     final kerf = (kerfMm ?? estimate.cuttingSettings.kerfMm).clamp(0.0, 20.0);
     final kerfM = kerf / 1000.0;
+
+    // Failsafe: ensure every linear metal and ornament in estimate.metals is represented!
+    final hydrated = hydrateMissingCutsAndOrnaments(
+      estimate: estimate,
+      store: store,
+      stockLengthMeters: stockLen,
+    );
 
     // Group all linear cuts by metalId
     final groupedCuts = <String, List<PlacedCutPiece>>{};
@@ -182,8 +345,8 @@ class CuttingOptimizer {
       groupedCuts.putIfAbsent(metalId, () => []).add(piece);
     }
 
-    // 1. Structural & manual cut parts saved on the estimate
-    for (final part in estimate.cutParts) {
+    // 1. Structural, DI Foto, & failsafe cut parts
+    for (final part in hydrated.cutParts) {
       final qty = math.max(1, part.quantity);
       for (int i = 0; i < qty; i++) {
         addRawCut(
@@ -202,7 +365,7 @@ class CuttingOptimizer {
     final ornamentControlledMetalIds = <String>{};
     final boughtByKey = <String, BoughtElementItem>{};
 
-    for (final spec in estimate.ornamentSpecs) {
+    for (final spec in hydrated.ornamentSpecs) {
       ornamentControlledMetalIds.add(spec.type.catalogMetalId);
       final qty = math.max(1, spec.quantity);
 

@@ -4,8 +4,10 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../models/cutting_plan.dart';
 import '../models/estimate.dart';
 import '../models/metal_item.dart';
+import '../models/ornament.dart';
 import 'metals_store.dart';
 import 'settings_service.dart';
 
@@ -26,6 +28,7 @@ class DiPhotoMaterial {
     required this.unit,
     required this.weightKg,
     required this.costEur,
+    this.cutLengthsMeters = const [],
   });
 
   final String name;
@@ -34,13 +37,23 @@ class DiPhotoMaterial {
   final double weightKg;
   final double costEur;
 
+  /// Optional preliminary individual cut lengths in meters (e.g. [2.0, 2.0, 1.3, 1.3]).
+  final List<double> cutLengthsMeters;
+
   factory DiPhotoMaterial.fromJson(Map<String, dynamic> json) {
+    final rawCuts = json['atkarpos'] as List<dynamic>? ?? const [];
+    final cuts = rawCuts
+        .map(_toDouble)
+        .where((v) => v > 0.02 && v <= 24.0)
+        .toList();
+
     return DiPhotoMaterial(
       name: (json['pavadinimas'] as String?)?.trim() ?? 'Metalas',
       quantity: _toDouble(json['kiekis']),
       unit: (json['vienetas'] as String?)?.trim() ?? 'm',
       weightKg: _toDouble(json['svoris_kg']),
       costEur: _toDouble(json['kaina_eur']),
+      cutLengthsMeters: cuts,
     );
   }
 }
@@ -111,7 +124,17 @@ class DiPhotoAnalysisResult {
     final now = DateTime.now();
     final baseTs = now.microsecondsSinceEpoch;
     final lines = <EstimateMetalLine>[];
+    final cutParts = <CutPartSpec>[];
+    final ornamentSpecs = <EstimateOrnamentSpec>[];
+    final defaultForgedBar = store.findById('solid_bar_12x12') ??
+        store.findById('flat_20x4') ??
+        store.items.firstWhere(
+          (i) => i.unit == MetalUnit.meter,
+          orElse: () => store.items.first,
+        );
     int seq = 0;
+    int cutSeq = 0;
+    int ornSeq = 0;
 
     for (final mat in materials) {
       seq++;
@@ -133,11 +156,14 @@ class DiPhotoAnalysisResult {
         pricePerUnit = mat.quantity > 0 ? mat.costEur / mat.quantity : 0.0;
       }
 
+      final metalId = matched?.id ?? 'di_custom_$seq';
+      final metalName = matched?.name ?? mat.name;
+
       lines.add(
         EstimateMetalLine(
           id: 'di_line_${baseTs}_$seq',
-          metalId: matched?.id ?? 'di_custom_$seq',
-          metalName: matched?.name ?? mat.name,
+          metalId: metalId,
+          metalName: metalName,
           metalUnit: parsedMetalUnit,
           weightPerUnit: weightPerUnit,
           pricePerUnit: pricePerUnit,
@@ -146,6 +172,87 @@ class DiPhotoAnalysisResult {
           pieceLengthMeters: matched?.standardLengthMeters ?? 6.0,
         ),
       );
+
+      // Save linear cut parts (either AI-provided `atkarpos` or auto-chunked fallback)
+      if (parsedMetalUnit == MetalUnit.meter && mat.quantity > 0.01) {
+        if (mat.cutLengthsMeters.isNotEmpty) {
+          // Group identical rounded lengths cleanly
+          final grouped = <double, int>{};
+          for (final len in mat.cutLengthsMeters) {
+            final rounded = (len * 100).round() / 100.0;
+            grouped[rounded] = (grouped[rounded] ?? 0) + 1;
+          }
+          for (final entry in grouped.entries) {
+            cutSeq++;
+            cutParts.add(
+              CutPartSpec(
+                id: 'di_cut_${baseTs}_$cutSeq',
+                metalId: metalId,
+                metalName: metalName,
+                lengthMeters: entry.key,
+                quantity: entry.value,
+                label: 'DI atkarpa',
+                category: CutPartCategory.custom,
+              ),
+            );
+          }
+        } else {
+          final fallbackChunk =
+              heightMeters >= 0.6 && heightMeters <= 2.5 ? heightMeters : 2.0;
+          final chunk = (fallbackChunk * 100).round() / 100.0;
+          final fullCount = (mat.quantity / chunk).floor();
+          final remainder =
+              ((mat.quantity - fullCount * chunk) * 100).round() / 100.0;
+          if (fullCount > 0) {
+            cutSeq++;
+            cutParts.add(
+              CutPartSpec(
+                id: 'di_cut_${baseTs}_$cutSeq',
+                metalId: metalId,
+                metalName: metalName,
+                lengthMeters: chunk,
+                quantity: fullCount,
+                label: 'DI atkarpa',
+                category: CutPartCategory.custom,
+              ),
+            );
+          }
+          if (remainder > 0.02) {
+            cutSeq++;
+            cutParts.add(
+              CutPartSpec(
+                id: 'di_cut_${baseTs}_$cutSeq',
+                metalId: metalId,
+                metalName: metalName,
+                lengthMeters: remainder,
+                quantity: 1,
+                label: 'DI likutis',
+                category: CutPartCategory.custom,
+              ),
+            );
+          }
+        }
+      }
+
+      // Detect catalog ornaments so "Lankstau pats / Perku" works immediately in Cutting Plan!
+      if (parsedMetalUnit == MetalUnit.piece && mat.quantity >= 1) {
+        final ornType = _matchOrnamentType(metalId, metalName);
+        if (ornType != null) {
+          ornSeq++;
+          ornamentSpecs.add(
+            EstimateOrnamentSpec(
+              id: 'di_orn_${baseTs}_$ornSeq',
+              type: ornType,
+              widthMeters: ornType.defaultWidthMeters,
+              heightMeters: ornType.defaultHeightMeters,
+              quantity: mat.quantity.round(),
+              mode: OrnamentProductionMode.defaultFor(ornType),
+              forgedMetalId: defaultForgedBar.id,
+              forgedMetalName: defaultForgedBar.name,
+            ),
+          );
+        }
+      }
     }
 
     final cleanNotes = notes.trim();
@@ -163,7 +270,33 @@ class DiPhotoAnalysisResult {
       metals: lines,
       wastePercent: 10.0,
       laborCost: averageLaborCostEur,
+      cutParts: cutParts,
+      ornamentSpecs: ornamentSpecs,
     );
+  }
+
+  static OrnamentType? _matchOrnamentType(String metalId, String name) {
+    for (final t in OrnamentType.values) {
+      if (t.catalogMetalId == metalId) {
+        return t;
+      }
+    }
+    final lower = name.toLowerCase();
+    if (lower.contains('c-element')) return OrnamentType.cScroll;
+    if (lower.contains('dvigub') && lower.contains('s')) {
+      return OrnamentType.doubleSWave;
+    }
+    if (lower.contains('s-element')) return OrnamentType.sScroll;
+    if (lower.contains('žied') || lower.contains('zied') || lower.contains('apskrit')) {
+      return OrnamentType.circleRing;
+    }
+    if (lower.contains('rozet')) return OrnamentType.rosette;
+    if (lower.contains('ietigal')) return OrnamentType.spearhead;
+    if (lower.contains('krepš') || lower.contains('kreps') || lower.contains('kankor')) {
+      return OrnamentType.basket;
+    }
+    if (lower.contains('lapel')) return OrnamentType.forgedLeaf;
+    return null;
   }
 
   static MetalItem? _matchCatalogItem(MetalsStore store, String aiName) {
@@ -286,7 +419,8 @@ Nurodymai atsakymui:
 3. `darbo_kaina_nuo` ir `darbo_kaina_iki` – realistiška Lietuvos kalvio gamybos darbo kaina eurais (įvertinus virinimą, šlifavimą, ornamentų sudėtingumą ir montavimo paruošimą).
 4. `bendra_kaina_nuo` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_nuo`.
 5. `bendra_kaina_iki` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_iki`.
-6. Grąžink tik galiojantį JSON pagal nurodytą schemą, visą tekstą rašyk lietuvių kalba.
+6. Kiekvienam linijiniam metalui (matuojamam metrais `m`), masyve `atkarpos` grąžink preliminarius atskirų atkarpų ilgius metrais (pvz., rėmui `[2.0, 2.0, 1.8, 1.8]`, strypams `[1.7, 1.7, ...]`), kad jų suma atitiktų `kiekis`. Vienetiniams elementams `atkarpos` palik tuščią `[]`.
+7. Grąžink tik galiojantį JSON pagal nurodytą schemą, visą tekstą rašyk lietuvių kalba.
 ''';
 
     return {
@@ -326,6 +460,10 @@ Nurodymai atsakymui:
                   'vienetas': {'type': 'STRING'},
                   'svoris_kg': {'type': 'NUMBER'},
                   'kaina_eur': {'type': 'NUMBER'},
+                  'atkarpos': {
+                    'type': 'ARRAY',
+                    'items': {'type': 'NUMBER'},
+                  },
                 },
                 'required': [
                   'pavadinimas',
@@ -429,8 +567,9 @@ Nurodymai atsakymui:
 3. `darbo_kaina_nuo` ir `darbo_kaina_iki` – realistiška Lietuvos kalvio gamybos darbo kaina eurais (įvertinus virinimą, šlifavimą, ornamentų sudėtingumą ir montavimo paruošimą).
 4. `bendra_kaina_nuo` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_nuo`.
 5. `bendra_kaina_iki` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_iki`.
-6. Grąžink TIK galiojantį JSON objektą su laukais:
-   {"aprasymas": "...", "medziagos": [{"pavadinimas": "...", "kiekis": 1.0, "vienetas": "m", "svoris_kg": 1.0, "kaina_eur": 1.0}], "darbo_kaina_nuo": 0, "darbo_kaina_iki": 0, "bendra_kaina_nuo": 0, "bendra_kaina_iki": 0}.
+6. Kiekvienam linijiniam metalui (`vienetas: "m"`), pridedamame lauke `"atkarpos"` pateik preliminarius atkarpų ilgius metrais (pvz. `[2.0, 2.0, 1.8, 1.8]`).
+7. Grąžink TIK galiojantį JSON objektą su laukais:
+   {"aprasymas": "...", "medziagos": [{"pavadinimas": "...", "kiekis": 1.0, "vienetas": "m", "svoris_kg": 1.0, "kaina_eur": 1.0, "atkarpos": [1.0]}], "darbo_kaina_nuo": 0, "darbo_kaina_iki": 0, "bendra_kaina_nuo": 0, "bendra_kaina_iki": 0}.
    Visą tekstą rašyk lietuvių kalba.
 ''';
   }

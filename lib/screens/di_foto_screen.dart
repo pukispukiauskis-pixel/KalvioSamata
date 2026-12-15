@@ -3,9 +3,12 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../services/design_2d_extractor_service.dart';
+import '../services/design_2d_handoff.dart';
 import '../services/di_foto_handoff.dart';
 import '../services/estimate_storage.dart';
 import '../services/gemini_photo_service.dart';
+import '../services/image_generation_service.dart';
 import '../services/metals_store.dart';
 import '../services/project_media_service.dart';
 import '../services/settings_service.dart';
@@ -32,6 +35,7 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
   Uint8List? _imageBytes;
   String? _imageName;
   bool _isAnalyzing = false;
+  bool _isExtracting2D = false;
   String? _errorMessage;
   bool _isMissingOrInvalidKeyError = false;
   DiPhotoAnalysisResult? _result;
@@ -331,6 +335,118 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
         behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  DesignerProductType _inferProductTypeHint() {
+    final combined =
+        '${_notesController.text} ${_result?.description ?? ''}'.toLowerCase();
+    if (combined.contains('stumdom') || combined.contains('gembin')) {
+      return DesignerProductType.slidingGate;
+    }
+    if (combined.contains('vartel')) {
+      return DesignerProductType.wicketGate;
+    }
+    if (combined.contains('tvor')) {
+      return DesignerProductType.fence;
+    }
+    if (combined.contains('balkon') || combined.contains('turėkl')) {
+      return DesignerProductType.balcony;
+    }
+    return DesignerProductType.doubleGate;
+  }
+
+  Future<void> _transferTo2DBlueprint() async {
+    if (_imageBytes == null || _isExtracting2D) {
+      return;
+    }
+
+    final width = _parsePositiveMetric(_widthController.text);
+    final height = _parsePositiveMetric(_heightController.text);
+    if (width == null || height == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Įveskite privalomus matmenis: Plotis (m) ir Aukštis (m).',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    final settings = await SettingsService.loadAllSettings();
+    if (!mounted) {
+      return;
+    }
+    if (settings.activeAnalysisApiKey.isEmpty) {
+      setState(() {
+        _errorMessage =
+            'Neįvestas ${settings.analysisProvider.label} API raktas. Įveskite jį Nustatymuose.';
+        _isMissingOrInvalidKeyError = true;
+      });
+      await _showMissingApiKeyDialog(settings.analysisProvider);
+      return;
+    }
+
+    setState(() {
+      _isExtracting2D = true;
+      _errorMessage = null;
+      _isMissingOrInvalidKeyError = false;
+    });
+
+    try {
+      final extracted = await Design2DExtractorService.extractLayoutFromImage(
+        settings: settings,
+        imageBytes: _imageBytes!,
+        hintProductType: _inferProductTypeHint(),
+        widthMeters: width,
+        heightMeters: height,
+      );
+
+      if (!mounted) {
+        return;
+      }
+
+      final tracingJpeg =
+          ImageGenerationService.prepareYardPhotoJpeg(_imageBytes!);
+      await ProjectMediaService.recordAiDesign(tracingJpeg);
+
+      if (!mounted) {
+        return;
+      }
+
+      Design2DHandoff.sendToDizainas(
+        Design2DTransferPayload(
+          config: extracted.config,
+          ornaments: extracted.ornaments,
+          tracingImageBytes: tracingJpeg,
+          viewMode: DesignCanvasViewMode.workshop,
+          tracingOpacity: 0.42,
+          sourceLabel: 'DI Foto',
+        ),
+      );
+    } on Design2DExtractionException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _errorMessage = error.toDisplayMessage();
+        _isMissingOrInvalidKeyError = error.isAuthError;
+      });
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _errorMessage = 'Nepavyko perkelti į 2D brėžinį: $error';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isExtracting2D = false;
+        });
+      }
+    }
   }
 
   @override
@@ -706,12 +822,14 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
                 ),
               ],
 
-              // 6. DI Analizės rezultatai + mygtukas „Perkelti į sąmatą“
+              // 6. DI Analizės rezultatai + mygtukai „Perkelti į sąmatą“ ir „Perkelti į 2D brėžinį“
               if (_result != null && !_isAnalyzing) ...[
                 const SizedBox(height: 18),
                 _AnalysisResultSection(
                   result: _result!,
+                  isExtracting2D: _isExtracting2D,
                   onTransferToEstimate: _transferToEstimate,
+                  onTransferTo2D: _transferTo2DBlueprint,
                 ),
               ],
             ],
@@ -725,11 +843,15 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
 class _AnalysisResultSection extends StatelessWidget {
   const _AnalysisResultSection({
     required this.result,
+    required this.isExtracting2D,
     required this.onTransferToEstimate,
+    required this.onTransferTo2D,
   });
 
   final DiPhotoAnalysisResult result;
+  final bool isExtracting2D;
   final VoidCallback onTransferToEstimate;
+  final VoidCallback onTransferTo2D;
 
   @override
   Widget build(BuildContext context) {
@@ -855,10 +977,67 @@ class _AnalysisResultSection extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               FilledButton.icon(
-                onPressed: onTransferToEstimate,
+                onPressed: isExtracting2D ? null : onTransferToEstimate,
                 icon: const Icon(Icons.calculate_rounded),
                 label: const Text('Perkelti į sąmatą'),
               ),
+              const SizedBox(height: 10),
+              if (isExtracting2D)
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceElevated,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.accentSoft),
+                  ),
+                  child: const Row(
+                    children: [
+                      SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2.3,
+                          color: AppColors.accent,
+                        ),
+                      ),
+                      SizedBox(width: 12),
+                      Expanded(
+                        child: Text(
+                          'DI sudėlioja 2D brėžinio detales...',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else
+                OutlinedButton.icon(
+                  onPressed: onTransferTo2D,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF7DD3FC),
+                    backgroundColor: const Color(0xFF0D2B4E),
+                    side: const BorderSide(color: Color(0xFF38BDF8)),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  icon: const Icon(Icons.architecture_rounded, size: 20),
+                  label: const Text(
+                    'Perkelti į 2D brėžinį',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
             ],
           ),
         ),

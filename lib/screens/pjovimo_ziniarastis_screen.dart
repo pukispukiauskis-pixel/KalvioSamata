@@ -48,10 +48,14 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
     _kerfMm = widget.estimate.cuttingSettings.kerfMm;
     _completedBarKeys =
         Set<String>.from(widget.estimate.cuttingSettings.completedBarKeys);
-    _cutParts = List<CutPartSpec>.from(widget.estimate.cutParts);
-    _ornamentSpecs = List<EstimateOrnamentSpec>.from(
-      widget.estimate.ornamentSpecs,
+
+    final hydrated = CuttingOptimizer.hydrateMissingCutsAndOrnaments(
+      estimate: widget.estimate,
+      store: _metalsStore,
+      stockLengthMeters: _stockLengthMeters,
     );
+    _cutParts = hydrated.cutParts;
+    _ornamentSpecs = hydrated.ornamentSpecs;
   }
 
   Estimate _buildUpdatedEstimate() {
@@ -501,7 +505,6 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
                           runSpacing: 6,
                           children: [
                             _ActionChipButton(
-                              icon: Icons.add_rounded,
                               label: '+ Pridėti atkarpą',
                               primary: true,
                               onTap: () => _openAddOrEditCutSheet(),
@@ -688,6 +691,9 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
                     children: [
                       _PurchaseListTab(
                         result: result,
+                        ornamentSpecs: _ornamentSpecs,
+                        onToggleOrnamentMode: _toggleOrnamentMode,
+                        onPickOrnamentMetal: _pickOrnamentForgedMetal,
                         onCopy: () => _copyPurchaseList(result),
                         onAddCut: () => _openAddOrEditCutSheet(),
                       ),
@@ -712,17 +718,26 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
 class _PurchaseListTab extends StatelessWidget {
   const _PurchaseListTab({
     required this.result,
+    required this.ornamentSpecs,
+    required this.onToggleOrnamentMode,
+    required this.onPickOrnamentMetal,
     required this.onCopy,
     required this.onAddCut,
   });
 
   final CuttingOptimizationResult result;
+  final List<EstimateOrnamentSpec> ornamentSpecs;
+  final void Function(int index, OrnamentProductionMode mode)
+      onToggleOrnamentMode;
+  final ValueChanged<int> onPickOrnamentMetal;
   final VoidCallback onCopy;
   final VoidCallback onAddCut;
 
   @override
   Widget build(BuildContext context) {
-    final isEmpty = result.profiles.isEmpty && result.boughtElements.isEmpty;
+    final isEmpty = result.profiles.isEmpty &&
+        result.boughtElements.isEmpty &&
+        ornamentSpecs.isEmpty;
     if (isEmpty) {
       return Center(
         child: Padding(
@@ -746,7 +761,7 @@ class _PurchaseListTab extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               const Text(
-                'Sąmata sukurta ranka arba per DI Foto. Spauskite „+ Pridėti atkarpą“, kad suvestumėte detalių ilgius 1D optimizavimui.',
+                'Spauskite „+ Pridėti atkarpą“, kad suvestumėte detalių ilgius 1D optimizavimui.',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 13,
@@ -755,10 +770,9 @@ class _PurchaseListTab extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
-              FilledButton.icon(
+              FilledButton(
                 onPressed: onAddCut,
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('+ Pridėti atkarpą'),
+                child: const Text('+ Pridėti atkarpą'),
               ),
             ],
           ),
@@ -933,6 +947,38 @@ class _PurchaseListTab extends StatelessWidget {
           ],
         ],
 
+        if (ornamentSpecs.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          const Text(
+            'Ornamentų gamyba (Lankstau pats / Perku)',
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w800,
+              color: AppColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                children: [
+                  for (int i = 0; i < ornamentSpecs.length; i++) ...[
+                    _PurchaseOrnamentRow(
+                      spec: ornamentSpecs[i],
+                      onToggleMode: (mode) => onToggleOrnamentMode(i, mode),
+                      onPickMetal: () => onPickOrnamentMetal(i),
+                    ),
+                    if (i < ornamentSpecs.length - 1)
+                      const Divider(height: 16, color: AppColors.border),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+
         if (result.boughtElements.isNotEmpty) ...[
           const SizedBox(height: 6),
           const Text(
@@ -1059,10 +1105,9 @@ class _CuttingSchemeTab extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 14),
-              FilledButton.icon(
+              FilledButton(
                 onPressed: onAddCut,
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('+ Pridėti atkarpą'),
+                child: const Text('+ Pridėti atkarpą'),
               ),
             ],
           ),
@@ -1358,16 +1403,120 @@ class _SettingPill extends StatelessWidget {
   }
 }
 
+class _PurchaseOrnamentRow extends StatelessWidget {
+  const _PurchaseOrnamentRow({
+    required this.spec,
+    required this.onToggleMode,
+    required this.onPickMetal,
+  });
+
+  final EstimateOrnamentSpec spec;
+  final ValueChanged<OrnamentProductionMode> onToggleMode;
+  final VoidCallback onPickMetal;
+
+  @override
+  Widget build(BuildContext context) {
+    final isForged = spec.mode == OrnamentProductionMode.selfForged;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '${spec.type.label} × ${spec.quantity} vnt.',
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+            ),
+            Text(
+              isForged
+                  ? 'Ruošinys: ~${formatDecimal(spec.unfoldedLengthMeters)} m/vnt.'
+                  : 'Perkamas (${spec.quantity} vnt.)',
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: isForged ? AppColors.accent : AppColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 7),
+        Row(
+          children: [
+            _SettingPill(
+              label: 'Lankstau pats',
+              selected: isForged,
+              onTap: () => onToggleMode(OrnamentProductionMode.selfForged),
+            ),
+            const SizedBox(width: 6),
+            _SettingPill(
+              label: 'Perku',
+              selected: !isForged,
+              onTap: () => onToggleMode(OrnamentProductionMode.bought),
+            ),
+            if (isForged) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                child: InkWell(
+                  onTap: onPickMetal,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceElevated,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            spec.forgedMetalName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                        const Icon(
+                          Icons.unfold_more_rounded,
+                          size: 14,
+                          color: AppColors.accent,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 class _ActionChipButton extends StatelessWidget {
   const _ActionChipButton({
-    required this.icon,
+    this.icon,
     required this.label,
     required this.onTap,
     this.primary = false,
     this.highlighted = false,
   });
 
-  final IconData icon;
+  final IconData? icon;
   final String label;
   final VoidCallback onTap;
   final bool primary;
@@ -1400,8 +1549,10 @@ class _ActionChipButton extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 15, color: primary ? fg : AppColors.accent),
-              const SizedBox(width: 5),
+              if (icon != null) ...[
+                Icon(icon, size: 15, color: primary ? fg : AppColors.accent),
+                const SizedBox(width: 5),
+              ],
               Text(
                 label,
                 style: TextStyle(

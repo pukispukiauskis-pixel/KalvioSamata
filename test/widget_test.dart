@@ -14,6 +14,7 @@ import 'package:kalvio_samata/models/estimate.dart';
 import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/models/ornament.dart';
 import 'package:kalvio_samata/models/placed_metal.dart';
+import 'package:kalvio_samata/screens/pjovimo_ziniarastis_screen.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
 import 'package:kalvio_samata/services/cutting_optimizer.dart';
 import 'package:kalvio_samata/services/design_2d_extractor_service.dart';
@@ -1757,6 +1758,182 @@ void main() {
       expect(find.text('2D Blueprint techninis brėžinys'), findsOneWidget);
       expect(find.text('Sąmata ir kaina'), findsOneWidget);
       expect(find.text('Generuoti PDF pasiūlymą'), findsOneWidget);
+    },
+  );
+
+  test(
+    'DI Foto parses atkarpos cuts and CuttingOptimizer failsafe hydrates legacy/manual estimates with linear metals and ornaments',
+    () async {
+      await MetalsStore.instance.ensureLoaded();
+      final store = MetalsStore.instance;
+
+      // 1. DI Foto JSON with `atkarpos` array + C-elementas ornament
+      final geminiJson = jsonEncode({
+        'candidates': [
+          {
+            'content': {
+              'parts': [
+                {
+                  'text': jsonEncode({
+                    'aprasymas': 'Dvivėriai vartai su C ornamentais.',
+                    'medziagos': [
+                      {
+                        'pavadinimas': '60x40x2 vamzdis',
+                        'kiekis': 13.2,
+                        'vienetas': 'm',
+                        'svoris_kg': 38.68,
+                        'kaina_eur': 50.28,
+                        'atkarpos': [2.0, 2.0, 2.0, 2.0, 1.3, 1.3, 1.3, 1.3],
+                      },
+                      {
+                        'pavadinimas': 'C-elementas',
+                        'kiekis': 8.0,
+                        'vienetas': 'vnt.',
+                        'svoris_kg': 2.8,
+                        'kaina_eur': 17.6,
+                        'atkarpos': [],
+                      },
+                    ],
+                    'darbo_kaina_nuo': 350.0,
+                    'darbo_kaina_iki': 450.0,
+                    'bendra_kaina_nuo': 450.0,
+                    'bendra_kaina_iki': 550.0,
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+      final parsed = GeminiPhotoService.parseGeminiResponse(geminiJson);
+      expect(parsed.materials.first.cutLengthsMeters.length, 8);
+
+      final diEstimate = parsed.toEstimate(
+        store: store,
+        widthMeters: 4.0,
+        heightMeters: 1.3,
+        notes: 'Dvivėriai vartai',
+      );
+      expect(diEstimate.cutParts, isNotEmpty);
+      expect(diEstimate.ornamentSpecs.length, 1);
+      expect(diEstimate.ornamentSpecs.first.type, OrnamentType.cScroll);
+
+      // 2. Manual/legacy estimate with EMPTY cutParts & EMPTY ornamentSpecs -> failsafe MUST populate!
+      final manualEstimate = Estimate(
+        id: 'est_manual_failsafe',
+        title: 'Tvora 3.0 x 1.5 m',
+        createdAt: DateTime(2026, 12, 15),
+        updatedAt: DateTime(2026, 12, 15),
+        metals: const [
+          EstimateMetalLine(
+            id: 'm1',
+            metalId: 'pipe_60x40x2',
+            metalName: '60x40x2 vamzdis',
+            weightPerUnit: 2.93,
+            pricePerUnit: 3.81,
+            unit: QuantityUnit.meters,
+            quantity: 14.0,
+          ),
+          EstimateMetalLine(
+            id: 'm2',
+            metalId: 'forged_s_element',
+            metalName: 'S-elementas',
+            metalUnit: MetalUnit.piece,
+            weightPerUnit: 0.45,
+            pricePerUnit: 2.80,
+            unit: QuantityUnit.pieces,
+            quantity: 6.0,
+          ),
+        ],
+      );
+
+      final plan = CuttingOptimizer.optimize(
+        estimate: manualEstimate,
+        store: store,
+        stockLengthMeters: 6.0,
+        kerfMm: 3.0,
+      );
+
+      // 14.0 m of 60x40x2 must require at least ceil(14/6) = 3 full 6m bars
+      final pipeProfile =
+          plan.profiles.firstWhere((p) => p.metalId == 'pipe_60x40x2');
+      expect(pipeProfile.barsToBuy, greaterThanOrEqualTo(3));
+      expect(pipeProfile.totalUsefulMeters, closeTo(14.0, 0.05));
+      expect(pipeProfile.totalPurchaseCostEur, greaterThan(50.0));
+
+      // S-elementas auto-hydrated as selfForged into Kvadratas 12x12 cutting bars
+      final forgedProfile =
+          plan.profiles.firstWhere((p) => p.metalId == 'solid_bar_12x12');
+      expect(forgedProfile.barsToBuy, greaterThanOrEqualTo(1));
+    },
+  );
+
+  testWidgets(
+    'Pjovimo žiniaraštis auto-hydrates manual estimate cuts, fixes single plus button, and toggles Lankstau pats / Perku inline',
+    (WidgetTester tester) async {
+      await MetalsStore.instance.ensureLoaded();
+      final manualEstimate = Estimate(
+        id: 'est_manual_ui',
+        title: 'Varteliai 1.0 x 1.8 m',
+        createdAt: DateTime(2026, 12, 15),
+        updatedAt: DateTime(2026, 12, 15),
+        metals: const [
+          EstimateMetalLine(
+            id: 'm1',
+            metalId: 'pipe_40x40x2',
+            metalName: '40x40x2 vamzdis',
+            weightPerUnit: 2.31,
+            pricePerUnit: 3.00,
+            unit: QuantityUnit.meters,
+            quantity: 10.0,
+          ),
+          EstimateMetalLine(
+            id: 'm2',
+            metalId: 'forged_c_element',
+            metalName: 'C-elementas',
+            metalUnit: MetalUnit.piece,
+            weightPerUnit: 0.35,
+            pricePerUnit: 2.20,
+            unit: QuantityUnit.pieces,
+            quantity: 4.0,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PjovimoZiniarastisScreen(
+            estimate: manualEstimate,
+            persistChanges: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Must NOT show "Atkarpos (0)"
+      expect(find.text('Atkarpos (0)'), findsNothing);
+      expect(find.text('+ Pridėti atkarpą'), findsOneWidget);
+      expect(find.text('40x40x2 vamzdis'), findsOneWidget);
+
+      // Inline "Lankstau pats" / "Perku" toggle in Tab 1 (Pirkimo sąrašas)
+      await tester.scrollUntilVisible(
+        find.text('Perku'),
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.text('Lankstau pats'), findsOneWidget);
+      expect(find.text('Perku'), findsOneWidget);
+
+      // Toggle C-elementas from "Lankstau pats" to "Perku" -> appears in Perkami elementai
+      await tester.tap(find.text('Perku'));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Perkami elementai (vnt.)'),
+        200,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.text('Perkami elementai (vnt.)'), findsOneWidget);
     },
   );
 
