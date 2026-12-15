@@ -285,11 +285,12 @@ class _DesignToEstimateSheetState extends State<_DesignToEstimateSheet> {
                 ),
               ),
               const SizedBox(height: 10),
-              Container(
-                decoration: BoxDecoration(
-                  color: AppColors.surfaceElevated,
+              Material(
+                color: AppColors.surfaceElevated,
+                clipBehavior: Clip.antiAlias,
+                shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(
+                  side: BorderSide(
                     color: _includeSlidingRollers
                         ? AppColors.accentSoft
                         : AppColors.border,
