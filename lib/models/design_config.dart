@@ -15,6 +15,14 @@ enum DesignTemplate {
         DesignTemplate.balconyRailing => 'Balkono turėklas',
       };
 
+  String get estimateBaseTitle => switch (this) {
+        DesignTemplate.doubleGate => 'Dvivėriai vartai',
+        DesignTemplate.slidingGate => 'Stumdomi vartai',
+        DesignTemplate.wicketGate => 'Varteliai',
+        DesignTemplate.fenceSegment => 'Tvoros segmentas',
+        DesignTemplate.balconyRailing => 'Balkono turėklas',
+      };
+
   double get defaultWidthMeters => switch (this) {
         DesignTemplate.doubleGate => 4.0,
         DesignTemplate.slidingGate => 4.0,
@@ -64,6 +72,8 @@ class VerticalBarSegment {
 class DesignSummary {
   const DesignSummary({
     required this.frameLengthMeters,
+    required this.frameTubeOnlyLengthMeters,
+    required this.cantileverRailLengthMeters,
     required this.verticalBars,
     required this.verticalBarsTotalLengthMeters,
     required this.edgeHeightMeters,
@@ -72,6 +82,8 @@ class DesignSummary {
   });
 
   final double frameLengthMeters;
+  final double frameTubeOnlyLengthMeters;
+  final double cantileverRailLengthMeters;
   final List<VerticalBarSegment> verticalBars;
   final double verticalBarsTotalLengthMeters;
   final double edgeHeightMeters;
@@ -212,6 +224,7 @@ class DesignConfig {
     final bars = <VerticalBarSegment>[];
 
     double frameLength = 0.0;
+    double cantileverRailLength = 0.0;
 
     if (template.hasTwoLeaves) {
       final halfGap = doubleGateCenterGapMeters / 2.0;
@@ -250,9 +263,10 @@ class DesignConfig {
             rightPostHeight * rightPostHeight,
       );
       final tailMidStrut = rightPostHeight * 0.5;
+      cantileverRailLength = widthMeters + tailLengthMeters;
 
       // Full-length bottom cantilever rail + main leaf top & posts + diagonal tail brace + mid strut
-      frameLength = (widthMeters + tailLengthMeters) +
+      frameLength = cantileverRailLength +
           topArc +
           edgeHeight +
           rightPostHeight +
@@ -284,6 +298,8 @@ class DesignConfig {
 
     return DesignSummary(
       frameLengthMeters: frameLength,
+      frameTubeOnlyLengthMeters: math.max(0.0, frameLength - cantileverRailLength),
+      cantileverRailLengthMeters: cantileverRailLength,
       verticalBars: bars,
       verticalBarsTotalLengthMeters: totalBarsLength,
       edgeHeightMeters: edgeHeight,

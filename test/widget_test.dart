@@ -9,6 +9,7 @@ import 'package:kalvio_samata/models/estimate.dart';
 import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/models/ornament.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
+import 'package:kalvio_samata/services/design_to_estimate_builder.dart';
 import 'package:kalvio_samata/services/metals_store.dart';
 import 'package:kalvio_samata/widgets/ornament_painter.dart';
 import 'package:kalvio_samata/widgets/update_dialog.dart';
@@ -29,8 +30,8 @@ void main() {
     MetalsStore.instance.resetForTest();
   });
 
-  test('MetalsCatalog contains all 50 default items and computes €/m & €/kg', () {
-    expect(MetalsCatalog.defaultItems.length, 50);
+  test('MetalsCatalog contains all 52 default items and computes €/m & €/kg', () {
+    expect(MetalsCatalog.defaultItems.length, 52);
 
     final pipe60x40x2 = MetalsCatalog.defaultItems.firstWhere(
       (item) => item.id == 'pipe_60x40x2',
@@ -87,8 +88,8 @@ void main() {
     await MetalsStore.instance.reload();
 
     expect(MetalsStore.instance.basePricePerKg, closeTo(1.45, 0.001));
-    // 50 defaults + 1 custom item = 51 total
-    expect(MetalsStore.instance.items.length, 51);
+    // 52 defaults + 1 custom item = 53 total
+    expect(MetalsStore.instance.items.length, 53);
 
     // User's customized price for 60x40x2 must remain untouched
     final userPipe = MetalsStore.instance.findById('pipe_60x40x2');
@@ -406,6 +407,120 @@ void main() {
     expect(find.text('Vartai su nauja kaina'), findsOneWidget);
     expect(find.text('32,23 kg'), findsOneWidget);
     expect(find.text('64,46 €'), findsOneWidget);
+  });
+
+  test('DesignToEstimateBuilder converts sliding gate + ornaments into Estimate', () async {
+    await MetalsStore.instance.ensureLoaded();
+    final store = MetalsStore.instance;
+    final config = const DesignConfig().selectTemplate(DesignTemplate.slidingGate);
+    final summary = config.calculateSummary();
+
+    const ornaments = [
+      PlacedOrnament(
+        id: 'o1',
+        type: OrnamentType.cScroll,
+        centerXMeters: 1.0,
+        centerYMeters: 0.9,
+        widthMeters: 0.3,
+        heightMeters: 0.4,
+      ),
+      PlacedOrnament(
+        id: 'o2',
+        type: OrnamentType.cScroll,
+        centerXMeters: 2.0,
+        centerYMeters: 0.9,
+        widthMeters: 0.3,
+        heightMeters: 0.4,
+      ),
+      PlacedOrnament(
+        id: 'o3',
+        type: OrnamentType.spearhead,
+        centerXMeters: 1.5,
+        centerYMeters: 1.8,
+        widthMeters: 0.14,
+        heightMeters: 0.24,
+      ),
+    ];
+
+    final estimate = DesignToEstimateBuilder.buildEstimate(
+      config: config,
+      summary: summary,
+      ornaments: ornaments,
+      store: store,
+      frameMetal: store.findById('pipe_60x40x2')!,
+      barMetal: store.findById('solid_bar_12x12')!,
+      cantileverRailMetal: store.findById('c_rail_70x70x4')!,
+      includeSlidingRollers: true,
+    );
+
+    expect(estimate.title, 'Stumdomi vartai 4.0 x 1.8 m');
+    // Frame + vertical bars + C-rail + roller kit + C-elementas + Ietigalis = 6 lines
+    expect(estimate.metals.length, 6);
+
+    final railLine =
+        estimate.metals.firstWhere((l) => l.metalId == 'c_rail_70x70x4');
+    expect(railLine.quantity, closeTo(5.6, 0.01));
+
+    final rollerLine = estimate.metals
+        .firstWhere((l) => l.metalId == 'hw_sliding_gate_rollers');
+    expect(rollerLine.quantity, 1.0);
+
+    final cScrollLine =
+        estimate.metals.firstWhere((l) => l.metalId == 'forged_c_element');
+    expect(cScrollLine.quantity, 2.0);
+
+    final spearLine =
+        estimate.metals.firstWhere((l) => l.metalId == 'forged_spearhead');
+    expect(spearLine.quantity, 1.0);
+
+    expect(estimate.totalWeightKg, greaterThan(100.0));
+    expect(estimate.finalTotalEur, greaterThan(200.0));
+  });
+
+  testWidgets('Transfers 2D sliding gate design with ornaments into Sąmata editor', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      const KalvioSamataApp(enableAutoUpdateCheck: false),
+    );
+    await tester.pumpAndSettle();
+
+    // Go to Dizainas tab
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Dizainas'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Select sliding gate and add one C-elementas
+    await tester.tap(find.text('Stumdomi (gembiniai) vartai'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('+ Ornamentai'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('C-elementas'));
+    await tester.pumpAndSettle();
+
+    // Tap "Į sąmatą" -> opens quick metal selection sheet
+    await tester.tap(find.text('Į sąmatą'));
+    await tester.pumpAndSettle();
+    expect(find.text('Perkelti į sąmatą'), findsOneWidget);
+    expect(find.text('Rėmo metalas'), findsOneWidget);
+    expect(find.text('Vertikalių strypų metalas'), findsOneWidget);
+    expect(find.text('Pridėti ratukų komplektą'), findsOneWidget);
+
+    // Create estimate -> opens SamataEditorScreen directly
+    final createBtn = find.text('Sukurti sąmatą');
+    await tester.ensureVisible(createBtn);
+    await tester.tap(createBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Redaguoti sąmatą'), findsOneWidget);
+    expect(find.text('Stumdomi vartai 4.0 x 1.8 m'), findsOneWidget);
+    expect(find.text('C-profilis 70x70x4'), findsOneWidget);
+    expect(find.text('Slenkančių vartų ratukų komplektas'), findsOneWidget);
+    expect(find.text('C-elementas'), findsOneWidget);
   });
 
   testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (

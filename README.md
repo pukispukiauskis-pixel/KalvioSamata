@@ -12,7 +12,7 @@ Flutter Android programėlė kalviams (`lt.kalviosamata.app`), sukurta su modern
   - Kiekvienam įrašui rodoma tiek vieneto kaina (`€/m`, `€/m²`, `€/vnt.`), tiek kaina už kilogramą (`€/kg | svoris`).
   - Galimybė redaguoti bet kurį įrašą (perjungti „Pagal kg“ / „Fiksuota kaina“, keisti svorį, kainą, pavadinimą, ištrinti) ir pridėti naujus savo įrašus; visi pakeitimai išsaugomi telefone.
 - **DI Foto** – nuotraukos įkėlimas ir gaminio matmenų (`Plotis (m)`, `Aukštis (m)`) įvedimas.
-- **Dizainas** – interaktyvi 2D brėžinių lenta su priartinimu, 5 gaminio šablonais („Dvivėriai vartai“, „Stumdomi (gembiniai) vartai“ su reguliuojama atsvaros uodega, „Varteliai“, „Tvoros segmentas“, „Balkono turėklas“), rankiniu būdu tempiama arkos / įgaubimo rankenėle, 8 vektorinių kalviškų ornamentų katalogu (perkėlimas, tampymas išlaikant vienodą linijos storį, sukimas, kopijavimas, apvertimas, ištrynimas) ir gyva rėmo, strypų bei ornamentų suvestine.
+- **Dizainas** – interaktyvi 2D brėžinių lenta su priartinimu, 5 gaminio šablonais („Dvivėriai vartai“, „Stumdomi (gembiniai) vartai“ su reguliuojama atsvaros uodega, „Varteliai“, „Tvoros segmentas“, „Balkono turėklas“), rankiniu būdu tempiama arkos / įgaubimo rankenėle, 8 vektorinių kalviškų ornamentų katalogu (perkėlimas, tampymas išlaikant vienodą linijos storį, sukimas, kopijavimas, apvertimas, ištrynimas), gyva suvestine ir vieno mygtuko perkėlimu **„Į sąmatą“** su metalų parinkimu tiesiai iš „Metalai“ katalogo.
 
 ## Automatinis APK kūrimas ir atnaujinimai iš GitHub
 - Kiekvieną kartą įkėlus kodą į `main` šaką, `.github/workflows/build.yml` sukompiliuoja `.apk` su versija `--build-name=1.0.<run_number> --build-number=<run_number>` ir sukuria atitinkamą GitHub Release (`v1.0.<run_number>`).

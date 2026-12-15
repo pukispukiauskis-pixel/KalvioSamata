@@ -1,11 +1,15 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/estimate.dart';
 
 class EstimateStorage {
   static const String _storageKey = 'kalvio_samata_estimates_v1';
+
+  /// Broadcasts whenever estimates are added, updated, or deleted from any screen.
+  static final ValueNotifier<int> changes = ValueNotifier<int>(0);
 
   Future<List<Estimate>> loadEstimates() async {
     final prefs = await SharedPreferences.getInstance();
@@ -46,6 +50,7 @@ class EstimateStorage {
     }
     current.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     await saveEstimates(current);
+    changes.value++;
     return current;
   }
 
@@ -53,6 +58,7 @@ class EstimateStorage {
     final current = await loadEstimates();
     current.removeWhere((e) => e.id == id);
     await saveEstimates(current);
+    changes.value++;
     return current;
   }
 }

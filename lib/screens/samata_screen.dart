@@ -22,7 +22,14 @@ class _SamataScreenState extends State<SamataScreen> {
   @override
   void initState() {
     super.initState();
+    EstimateStorage.changes.addListener(_loadEstimates);
     _loadEstimates();
+  }
+
+  @override
+  void dispose() {
+    EstimateStorage.changes.removeListener(_loadEstimates);
+    super.dispose();
   }
 
   Future<void> _loadEstimates() async {

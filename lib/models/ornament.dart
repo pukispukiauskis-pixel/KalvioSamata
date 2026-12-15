@@ -40,6 +40,39 @@ enum OrnamentType {
         OrnamentType.basket => 0.26,
         OrnamentType.forgedLeaf => 0.30,
       };
+
+  String get catalogMetalId => switch (this) {
+        OrnamentType.cScroll => 'forged_c_element',
+        OrnamentType.sScroll => 'forged_s_element',
+        OrnamentType.doubleSWave => 'forged_double_s',
+        OrnamentType.circleRing => 'forged_ring',
+        OrnamentType.rosette => 'forged_rosette',
+        OrnamentType.spearhead => 'forged_spearhead',
+        OrnamentType.basket => 'forged_basket',
+        OrnamentType.forgedLeaf => 'forged_leaf',
+      };
+
+  double get fallbackWeightKg => switch (this) {
+        OrnamentType.cScroll => 0.35,
+        OrnamentType.sScroll => 0.45,
+        OrnamentType.doubleSWave => 0.65,
+        OrnamentType.circleRing => 0.30,
+        OrnamentType.rosette => 0.80,
+        OrnamentType.spearhead => 0.15,
+        OrnamentType.basket => 0.30,
+        OrnamentType.forgedLeaf => 0.10,
+      };
+
+  double get fallbackPriceEur => switch (this) {
+        OrnamentType.cScroll => 2.20,
+        OrnamentType.sScroll => 2.80,
+        OrnamentType.doubleSWave => 3.80,
+        OrnamentType.circleRing => 2.40,
+        OrnamentType.rosette => 6.50,
+        OrnamentType.spearhead => 1.50,
+        OrnamentType.basket => 2.50,
+        OrnamentType.forgedLeaf => 1.20,
+      };
 }
 
 class PlacedOrnament {

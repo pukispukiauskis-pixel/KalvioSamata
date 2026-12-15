@@ -4,11 +4,14 @@ import 'package:flutter/material.dart';
 
 import '../models/design_config.dart';
 import '../models/ornament.dart';
+import '../services/estimate_storage.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_version_badge.dart';
 import '../widgets/design_canvas_painter.dart';
+import '../widgets/design_to_estimate_sheet.dart';
 import '../widgets/ornament_painter.dart';
+import 'samata_editor_screen.dart';
 
 enum _CanvasDragMode {
   none,
@@ -215,6 +218,44 @@ class _DizainasScreenState extends State<DizainasScreen> {
     if (picked != null && mounted) {
       _addOrnament(picked);
     }
+  }
+
+  Future<void> _transferToEstimate(DesignSummary summary) async {
+    final created = await showDesignToEstimateSheet(
+      context: context,
+      config: _config,
+      summary: summary,
+      ornaments: _ornaments,
+    );
+
+    if (created == null || !mounted) {
+      return;
+    }
+
+    await EstimateStorage().upsertEstimate(created);
+    if (!mounted) {
+      return;
+    }
+
+    final result = await Navigator.of(context).push<SamataEditorResult>(
+      MaterialPageRoute(
+        builder: (context) => SamataEditorScreen(initialEstimate: created),
+      ),
+    );
+
+    if (!mounted || result == null) {
+      return;
+    }
+
+    final message = result == SamataEditorResult.deleted
+        ? 'Sąmata ištrinta.'
+        : 'Sąmata išsaugota.';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   Future<void> _openExactNumberDialog({
@@ -995,50 +1036,72 @@ class _DizainasScreenState extends State<DizainasScreen> {
               ),
             ],
 
-            // 5. Atnaujinta gyva suvestinė apačioje (Rėmas, Strypai, Strypų ilgis, Ornamentai)
+            // 5. Atnaujinta gyva suvestinė apačioje + ryškus mygtukas „Į sąmatą“
             const SizedBox(height: 8),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
               child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 9,
-                ),
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
                 decoration: BoxDecoration(
                   color: AppColors.surface,
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: AppColors.accentSoft, width: 1.4),
                 ),
-                child: Row(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Expanded(
-                      child: _SummaryMetric(
-                        label: 'Rėmo vamzdis',
-                        value:
-                            '${formatDecimal(summary.frameLengthMeters)} m',
-                      ),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _SummaryMetric(
+                            label: 'Rėmo vamzdis',
+                            value:
+                                '${formatDecimal(summary.frameLengthMeters)} m',
+                          ),
+                        ),
+                        const _SummaryDivider(),
+                        Expanded(
+                          child: _SummaryMetric(
+                            label: 'Strypai',
+                            value: '${summary.verticalBarCount} vnt.',
+                          ),
+                        ),
+                        const _SummaryDivider(),
+                        Expanded(
+                          child: _SummaryMetric(
+                            label: 'Strypų ilgis',
+                            value:
+                                '${formatDecimal(summary.verticalBarsTotalLengthMeters)} m',
+                          ),
+                        ),
+                        const _SummaryDivider(),
+                        Expanded(
+                          child: _SummaryMetric(
+                            label: 'Ornamentai',
+                            value: '${_ornaments.length} vnt.',
+                            highlight: true,
+                          ),
+                        ),
+                      ],
                     ),
-                    const _SummaryDivider(),
-                    Expanded(
-                      child: _SummaryMetric(
-                        label: 'Strypai',
-                        value: '${summary.verticalBarCount} vnt.',
-                      ),
-                    ),
-                    const _SummaryDivider(),
-                    Expanded(
-                      child: _SummaryMetric(
-                        label: 'Strypų ilgis',
-                        value:
-                            '${formatDecimal(summary.verticalBarsTotalLengthMeters)} m',
-                      ),
-                    ),
-                    const _SummaryDivider(),
-                    Expanded(
-                      child: _SummaryMetric(
-                        label: 'Ornamentai',
-                        value: '${_ornaments.length} vnt.',
-                        highlight: true,
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 38,
+                      child: FilledButton.icon(
+                        onPressed: () => _transferToEstimate(summary),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          textStyle: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w800,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                        ),
+                        icon: const Icon(Icons.calculate_rounded, size: 18),
+                        label: const Text('Į sąmatą'),
                       ),
                     ),
                   ],
