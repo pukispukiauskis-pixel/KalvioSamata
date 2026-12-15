@@ -61,6 +61,34 @@ enum TopShape {
       };
 }
 
+class TopControlPoint {
+  const TopControlPoint({
+    required this.id,
+    required this.t,
+    required this.offsetMeters,
+  });
+
+  final String id;
+
+  /// Normalized horizontal position along main opening width in (0.06 .. 0.94).
+  final double t;
+
+  /// Vertical bend offset from base [DesignConfig.heightMeters] (positive = up, negative = down).
+  final double offsetMeters;
+
+  TopControlPoint copyWith({
+    String? id,
+    double? t,
+    double? offsetMeters,
+  }) {
+    return TopControlPoint(
+      id: id ?? this.id,
+      t: t ?? this.t,
+      offsetMeters: offsetMeters ?? this.offsetMeters,
+    );
+  }
+}
+
 class VerticalBarSegment {
   const VerticalBarSegment({
     required this.xMeters,
@@ -80,6 +108,7 @@ class DesignSummary {
     required this.frameLengthMeters,
     required this.frameTubeOnlyLengthMeters,
     required this.cantileverRailLengthMeters,
+    required this.underArchStripLengthMeters,
     required this.verticalBars,
     required this.verticalBarsTotalLengthMeters,
     required this.edgeHeightMeters,
@@ -90,6 +119,7 @@ class DesignSummary {
   final double frameLengthMeters;
   final double frameTubeOnlyLengthMeters;
   final double cantileverRailLengthMeters;
+  final double underArchStripLengthMeters;
   final List<VerticalBarSegment> verticalBars;
   final double verticalBarsTotalLengthMeters;
   final double edgeHeightMeters;
@@ -108,6 +138,9 @@ class DesignConfig {
     this.barSpacingCm = 12.0,
     this.topShape = TopShape.straight,
     this.archOffsetMeters = 0.30,
+    this.topControlPoints = const [],
+    this.hasUnderArchStrip = false,
+    this.underArchOffsetMeters = 0.18,
   });
 
   static const double minWidthMeters = 0.6;
@@ -120,6 +153,7 @@ class DesignConfig {
   static const double maxSpacingCm = 20.0;
   static const double minArchOffsetMeters = 0.05;
   static const double maxArchOffsetMeters = 0.60;
+  static const double minUnderArchOffsetMeters = 0.06;
 
   static const double frameProfileThicknessMeters = 0.04;
   static const double doubleGateCenterGapMeters = 0.02;
@@ -132,14 +166,41 @@ class DesignConfig {
   final TopShape topShape;
   final double archOffsetMeters;
 
+  /// Custom freeform bend control points along the top rail (spline interpolation).
+  /// When non-empty, overrides the simple [topShape] curve.
+  final List<TopControlPoint> topControlPoints;
+
+  /// Whether a parallel strip ("Juosta po arka") follows the top rail underneath.
+  final bool hasUnderArchStrip;
+
+  /// Vertical gap (meters) between top rail and the parallel strip underneath (default 0.18 m = 18 cm).
+  final double underArchOffsetMeters;
+
+  bool get hasCustomTopBends => topControlPoints.isNotEmpty;
+
+  bool get isTopCurved =>
+      hasCustomTopBends || topShape != TopShape.straight;
+
   double get totalStructureWidthMeters =>
       template.isSlidingGate ? widthMeters + tailLengthMeters : widthMeters;
 
   double get effectiveArchOffsetMeters =>
       archOffsetMeters.clamp(minArchOffsetMeters, maxArchOffsetMeters);
 
-  double get maxArchHeadroomMeters =>
-      topShape == TopShape.arch ? maxArchOffsetMeters : 0.0;
+  double get maxUnderArchOffsetMeters =>
+      math.max(minUnderArchOffsetMeters, heightMeters - 0.25);
+
+  double get effectiveUnderArchOffsetMeters => underArchOffsetMeters.clamp(
+        minUnderArchOffsetMeters,
+        maxUnderArchOffsetMeters,
+      );
+
+  double get maxArchHeadroomMeters {
+    if (topShape == TopShape.arch || hasCustomTopBends) {
+      return maxArchOffsetMeters;
+    }
+    return 0.0;
+  }
 
   DesignConfig copyWith({
     DesignTemplate? template,
@@ -149,6 +210,9 @@ class DesignConfig {
     double? barSpacingCm,
     TopShape? topShape,
     double? archOffsetMeters,
+    List<TopControlPoint>? topControlPoints,
+    bool? hasUnderArchStrip,
+    double? underArchOffsetMeters,
   }) {
     return DesignConfig(
       template: template ?? this.template,
@@ -158,6 +222,10 @@ class DesignConfig {
       barSpacingCm: barSpacingCm ?? this.barSpacingCm,
       topShape: topShape ?? this.topShape,
       archOffsetMeters: archOffsetMeters ?? this.archOffsetMeters,
+      topControlPoints: topControlPoints ?? this.topControlPoints,
+      hasUnderArchStrip: hasUnderArchStrip ?? this.hasUnderArchStrip,
+      underArchOffsetMeters:
+          underArchOffsetMeters ?? this.underArchOffsetMeters,
     );
   }
 
@@ -168,25 +236,58 @@ class DesignConfig {
       template: nextTemplate,
       widthMeters: nextWidth,
       heightMeters: nextTemplate.defaultHeightMeters,
-      tailLengthMeters: nextTail.clamp(minTailLengthMeters, maxTailLengthMeters),
+      tailLengthMeters:
+          nextTail.clamp(minTailLengthMeters, maxTailLengthMeters),
       barSpacingCm: barSpacingCm,
       topShape: nextTemplate == DesignTemplate.balconyRailing ||
               nextTemplate == DesignTemplate.blankSheet
           ? TopShape.straight
           : topShape,
       archOffsetMeters: archOffsetMeters,
+      topControlPoints:
+          nextTemplate.isBlankSheet ? const [] : topControlPoints,
+      hasUnderArchStrip:
+          nextTemplate.isBlankSheet ? false : hasUnderArchStrip,
+      underArchOffsetMeters: underArchOffsetMeters,
+    );
+  }
+
+  DesignConfig straightenTop() {
+    return copyWith(
+      topShape: TopShape.straight,
+      topControlPoints: const [],
     );
   }
 
   /// Height from bottom (y = 0) to top frame profile at horizontal position
   /// [xMeters] within the main opening [0, widthMeters].
-  /// Side height stays anchored at [heightMeters], while [archOffsetMeters]
-  /// smoothly raises the center (for arch) or dips the center (for concave).
   double topHeightAt(double xMeters) {
     final safeW = widthMeters <= 0 ? 1.0 : widthMeters;
     final clampedX = xMeters.clamp(0.0, safeW);
-    final u = (2.0 * clampedX / safeW) - 1.0; // -1 at edges, 0 at center
+    final t = clampedX / safeW; // 0 at left edge, 0.5 at center, 1 at right edge
 
+    if (topControlPoints.isNotEmpty) {
+      final sorted = List<TopControlPoint>.from(topControlPoints)
+        ..sort((a, b) => a.t.compareTo(b.t));
+
+      final knots = <({double t, double y})>[
+        (t: 0.0, y: heightMeters),
+        for (final pt in sorted)
+          (
+            t: pt.t.clamp(0.04, 0.96),
+            y: (heightMeters + pt.offsetMeters).clamp(
+              0.35,
+              heightMeters + maxArchOffsetMeters,
+            ),
+          ),
+        (t: 1.0, y: heightMeters),
+      ];
+
+      final evalY = _evaluateSmoothSpline(knots, t);
+      return evalY.clamp(0.32, heightMeters + maxArchOffsetMeters + 0.08);
+    }
+
+    final u = (2.0 * t) - 1.0; // -1 at edges, 0 at center
     switch (topShape) {
       case TopShape.straight:
         return heightMeters;
@@ -202,18 +303,95 @@ class DesignConfig {
     }
   }
 
-  double _computeTopArcLength(double startX, double endX, {int steps = 64}) {
+  /// Height of the parallel strip ("Juosta po arka") at [xMeters].
+  double underArchStripHeightAt(double xMeters) {
+    return math.max(
+      frameProfileThicknessMeters + 0.04,
+      topHeightAt(xMeters) - effectiveUnderArchOffsetMeters,
+    );
+  }
+
+  /// Smooth cubic Hermite spline passing exactly through every knot.
+  static double _evaluateSmoothSpline(
+    List<({double t, double y})> knots,
+    double u,
+  ) {
+    if (knots.isEmpty) {
+      return 0.0;
+    }
+    if (u <= knots.first.t) {
+      return knots.first.y;
+    }
+    if (u >= knots.last.t) {
+      return knots.last.y;
+    }
+
+    final n = knots.length;
+    final slopes = List<double>.filled(n, 0.0);
+
+    for (int i = 0; i < n; i++) {
+      if (i == 0) {
+        final dt = math.max(0.0001, knots[1].t - knots[0].t);
+        slopes[i] = ((knots[1].y - knots[0].y) / dt) * 0.9;
+      } else if (i == n - 1) {
+        final dt = math.max(0.0001, knots[n - 1].t - knots[n - 2].t);
+        slopes[i] = ((knots[n - 1].y - knots[n - 2].y) / dt) * 0.9;
+      } else {
+        final dt = math.max(0.0001, knots[i + 1].t - knots[i - 1].t);
+        final secantLeft = (knots[i].y - knots[i - 1].y) /
+            math.max(0.0001, knots[i].t - knots[i - 1].t);
+        final secantRight = (knots[i + 1].y - knots[i].y) /
+            math.max(0.0001, knots[i + 1].t - knots[i].t);
+        // Zero slope at local peaks/valleys prevents spline ringing/overshoot
+        if (secantLeft * secantRight <= 0) {
+          slopes[i] = 0.0;
+        } else {
+          slopes[i] = (knots[i + 1].y - knots[i - 1].y) / dt;
+        }
+      }
+    }
+
+    int seg = 0;
+    for (int i = 0; i < n - 1; i++) {
+      if (u >= knots[i].t && u <= knots[i + 1].t) {
+        seg = i;
+        break;
+      }
+    }
+
+    final h = math.max(0.0001, knots[seg + 1].t - knots[seg].t);
+    final s = ((u - knots[seg].t) / h).clamp(0.0, 1.0);
+    final s2 = s * s;
+    final s3 = s2 * s;
+
+    final h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
+    final h10 = s3 - 2.0 * s2 + s;
+    final h01 = -2.0 * s3 + 3.0 * s2;
+    final h11 = s3 - s2;
+
+    return h00 * knots[seg].y +
+        h10 * h * slopes[seg] +
+        h01 * knots[seg + 1].y +
+        h11 * h * slopes[seg + 1];
+  }
+
+  double _computeCurveArcLength(
+    double startX,
+    double endX,
+    double Function(double x) heightFn, {
+    int steps = 96,
+  }) {
     if (endX <= startX) {
       return 0.0;
     }
     double total = 0.0;
     double prevX = startX;
-    double prevY = topHeightAt(startX);
+    double prevY = heightFn(startX);
     final dx = (endX - startX) / steps;
 
     for (int i = 1; i <= steps; i++) {
       final currX = startX + dx * i;
-      final currY = topHeightAt(currX);
+      final currY = heightFn(currX);
       final segDx = currX - prevX;
       final segDy = currY - prevY;
       total += math.sqrt(segDx * segDx + segDy * segDy);
@@ -229,6 +407,7 @@ class DesignConfig {
         frameLengthMeters: 0.0,
         frameTubeOnlyLengthMeters: 0.0,
         cantileverRailLengthMeters: 0.0,
+        underArchStripLengthMeters: 0.0,
         verticalBars: const [],
         verticalBarsTotalLengthMeters: 0.0,
         edgeHeightMeters: heightMeters,
@@ -245,14 +424,16 @@ class DesignConfig {
 
     double frameLength = 0.0;
     double cantileverRailLength = 0.0;
+    double underArchStripLength = 0.0;
 
     if (template.hasTwoLeaves) {
       final halfGap = doubleGateCenterGapMeters / 2.0;
       final leftEnd = (widthMeters / 2.0) - halfGap;
       final rightStart = (widthMeters / 2.0) + halfGap;
 
-      final leftTopArc = _computeTopArcLength(0.0, leftEnd);
-      final rightTopArc = _computeTopArcLength(rightStart, widthMeters);
+      final leftTopArc = _computeCurveArcLength(0.0, leftEnd, topHeightAt);
+      final rightTopArc =
+          _computeCurveArcLength(rightStart, widthMeters, topHeightAt);
       final leftBottom = math.max(0.0, leftEnd);
       final rightBottom = math.max(0.0, widthMeters - rightStart);
 
@@ -262,6 +443,19 @@ class DesignConfig {
           rightTopArc +
           (2.0 * edgeHeight) +
           (2.0 * centerHeight);
+
+      if (hasUnderArchStrip) {
+        underArchStripLength = _computeCurveArcLength(
+              frameProfileThicknessMeters,
+              leftEnd - frameProfileThicknessMeters,
+              underArchStripHeightAt,
+            ) +
+            _computeCurveArcLength(
+              rightStart + frameProfileThicknessMeters,
+              widthMeters - frameProfileThicknessMeters,
+              underArchStripHeightAt,
+            );
+      }
 
       _populateBarsInSpan(
         bars: bars,
@@ -276,7 +470,7 @@ class DesignConfig {
         spacingMeters: spacingMeters,
       );
     } else if (template.isSlidingGate) {
-      final topArc = _computeTopArcLength(0.0, widthMeters);
+      final topArc = _computeCurveArcLength(0.0, widthMeters, topHeightAt);
       final rightPostHeight = topHeightAt(widthMeters);
       final diagonalBrace = math.sqrt(
         tailLengthMeters * tailLengthMeters +
@@ -285,13 +479,20 @@ class DesignConfig {
       final tailMidStrut = rightPostHeight * 0.5;
       cantileverRailLength = widthMeters + tailLengthMeters;
 
-      // Full-length bottom cantilever rail + main leaf top & posts + diagonal tail brace + mid strut
       frameLength = cantileverRailLength +
           topArc +
           edgeHeight +
           rightPostHeight +
           diagonalBrace +
           tailMidStrut;
+
+      if (hasUnderArchStrip) {
+        underArchStripLength = _computeCurveArcLength(
+          frameProfileThicknessMeters,
+          widthMeters - frameProfileThicknessMeters,
+          underArchStripHeightAt,
+        );
+      }
 
       _populateBarsInSpan(
         bars: bars,
@@ -300,8 +501,16 @@ class DesignConfig {
         spacingMeters: spacingMeters,
       );
     } else {
-      final topArc = _computeTopArcLength(0.0, widthMeters);
+      final topArc = _computeCurveArcLength(0.0, widthMeters, topHeightAt);
       frameLength = widthMeters + topArc + (2.0 * edgeHeight);
+
+      if (hasUnderArchStrip) {
+        underArchStripLength = _computeCurveArcLength(
+          frameProfileThicknessMeters,
+          widthMeters - frameProfileThicknessMeters,
+          underArchStripHeightAt,
+        );
+      }
 
       _populateBarsInSpan(
         bars: bars,
@@ -318,8 +527,10 @@ class DesignConfig {
 
     return DesignSummary(
       frameLengthMeters: frameLength,
-      frameTubeOnlyLengthMeters: math.max(0.0, frameLength - cantileverRailLength),
+      frameTubeOnlyLengthMeters:
+          math.max(0.0, frameLength - cantileverRailLength),
       cantileverRailLengthMeters: cantileverRailLength,
+      underArchStripLengthMeters: underArchStripLength,
       verticalBars: bars,
       verticalBarsTotalLengthMeters: totalBarsLength,
       edgeHeightMeters: edgeHeight,

@@ -19,6 +19,7 @@ Future<Estimate?> showDesignToEstimateSheet({
   String? initialFrameMetalId,
   String? initialBarMetalId,
   String? initialRailMetalId,
+  String? initialUnderArchStripMetalId,
 }) async {
   await MetalsStore.instance.ensureLoaded();
   if (!context.mounted) {
@@ -40,6 +41,7 @@ Future<Estimate?> showDesignToEstimateSheet({
       initialFrameMetalId: initialFrameMetalId,
       initialBarMetalId: initialBarMetalId,
       initialRailMetalId: initialRailMetalId,
+      initialUnderArchStripMetalId: initialUnderArchStripMetalId,
     ),
   );
 }
@@ -53,6 +55,7 @@ class _DesignToEstimateSheet extends StatefulWidget {
     this.initialFrameMetalId,
     this.initialBarMetalId,
     this.initialRailMetalId,
+    this.initialUnderArchStripMetalId,
   });
 
   final DesignConfig config;
@@ -62,6 +65,7 @@ class _DesignToEstimateSheet extends StatefulWidget {
   final String? initialFrameMetalId;
   final String? initialBarMetalId;
   final String? initialRailMetalId;
+  final String? initialUnderArchStripMetalId;
 
   @override
   State<_DesignToEstimateSheet> createState() => _DesignToEstimateSheetState();
@@ -73,6 +77,7 @@ class _DesignToEstimateSheetState extends State<_DesignToEstimateSheet> {
   late MetalItem _frameMetal;
   late MetalItem _barMetal;
   MetalItem? _cantileverRailMetal;
+  MetalItem? _underArchStripMetal;
   bool _includeSlidingRollers = true;
 
   @override
@@ -107,6 +112,18 @@ class _DesignToEstimateSheetState extends State<_DesignToEstimateSheet> {
             'c_rail_80x80x5',
           ]) ??
           _findFirstByCategory(MetalCategory.cantileverRails) ??
+          fallback;
+    }
+
+    if (widget.config.hasUnderArchStrip) {
+      _underArchStripMetal = _findFirstByIds([
+            if (widget.initialUnderArchStripMetalId != null)
+              widget.initialUnderArchStripMetalId!,
+            'flat_40x4',
+            'flat_30x4',
+            'flat_50x5',
+          ]) ??
+          _findFirstByCategory(MetalCategory.flatsAndAngles) ??
           fallback;
     }
   }
@@ -185,6 +202,7 @@ class _DesignToEstimateSheetState extends State<_DesignToEstimateSheet> {
       frameMetal: isBlank ? null : _frameMetal,
       barMetal: isBlank ? null : _barMetal,
       cantileverRailMetal: isBlank ? null : _cantileverRailMetal,
+      underArchStripMetal: isBlank ? null : _underArchStripMetal,
       includeSlidingRollers:
           !isBlank && widget.config.template.isSlidingGate && _includeSlidingRollers,
     );
@@ -208,6 +226,7 @@ class _DesignToEstimateSheetState extends State<_DesignToEstimateSheet> {
       frameMetal: isBlank ? null : _frameMetal,
       barMetal: isBlank ? null : _barMetal,
       cantileverRailMetal: isBlank ? null : _cantileverRailMetal,
+      underArchStripMetal: isBlank ? null : _underArchStripMetal,
       includeSlidingRollers: !isBlank && isSliding && _includeSlidingRollers,
     );
 
@@ -290,6 +309,28 @@ class _DesignToEstimateSheetState extends State<_DesignToEstimateSheet> {
                   onSelected: (item) => _barMetal = item,
                 ),
               ),
+              if (widget.config.hasUnderArchStrip &&
+                  _underArchStripMetal != null) ...[
+                const SizedBox(height: 10),
+                _MetalSelectorTile(
+                  label:
+                      'Juosta po arka (tarpas ${(widget.config.underArchOffsetMeters * 100).round()} cm)',
+                  metal: _underArchStripMetal!,
+                  unitPrice: _store.unitPriceOf(_underArchStripMetal!),
+                  quantityInfo:
+                      '${formatDecimal(widget.summary.underArchStripLengthMeters)} m',
+                  onTap: () => _pickMetal(
+                    title: 'Pasirinkite juostos po arka metalą',
+                    current: _underArchStripMetal!,
+                    preferredCategories: const [
+                      MetalCategory.flatsAndAngles,
+                      MetalCategory.bars,
+                      MetalCategory.pipes,
+                    ],
+                    onSelected: (item) => _underArchStripMetal = item,
+                  ),
+                ),
+              ],
               if (isSliding && _cantileverRailMetal != null) ...[
                 const SizedBox(height: 10),
                 _MetalSelectorTile(

@@ -83,6 +83,7 @@ class DesignToEstimateBuilder {
     MetalItem? frameMetal,
     MetalItem? barMetal,
     MetalItem? cantileverRailMetal,
+    MetalItem? underArchStripMetal,
     bool includeSlidingRollers = false,
     List<PlacedMetal> placedMetals = const [],
   }) {
@@ -188,6 +189,19 @@ class DesignToEstimateBuilder {
             ),
           );
         }
+      }
+
+      if (config.hasUnderArchStrip && summary.underArchStripLengthMeters > 0) {
+        final stripItem = underArchStripMetal ?? store.findById('flat_40x4');
+        addOrMergeMeterLine(
+          metalId: stripItem?.id ?? 'flat_40x4',
+          metalName: stripItem?.name ?? 'Juosta 40x4',
+          weightPerUnit: stripItem?.weightPerUnit ?? 1.26,
+          pricePerUnit:
+              stripItem != null ? store.unitPriceOf(stripItem) : 1.64,
+          meters: summary.underArchStripLengthMeters,
+          standardLengthMeters: stripItem?.standardLengthMeters ?? 6.0,
+        );
       }
     }
 

@@ -754,6 +754,176 @@ void main() {
     expect(find.text('Juosta 40x4'), findsOneWidget);
   });
 
+  test('PlacedMetal bends into an arc and reports true curved arc length', () {
+    const straight = PlacedMetal(
+      id: 'bend1',
+      metalId: 'flat_40x4',
+      metalName: 'Juosta 40x4',
+      x1Meters: 0.0,
+      y1Meters: 1.0,
+      x2Meters: 1.0,
+      y2Meters: 1.0,
+    );
+    expect(straight.isBent, isFalse);
+    expect(straight.lengthMeters, closeTo(1.0, 0.0001));
+
+    final bent = straight.copyWith(bendOffsetMeters: 0.25);
+    expect(bent.isBent, isTrue);
+    expect(bent.chordLengthMeters, closeTo(1.0, 0.0001));
+    // True quadratic Bezier arc length for chord=1.0, mid-height=0.25 is ~1.1478 m
+    expect(bent.lengthMeters, greaterThan(1.14));
+    expect(bent.lengthMeters, lessThan(1.16));
+    expect(bent.curveMidWorld.dx, closeTo(0.5, 0.001));
+    expect(bent.curveMidWorld.dy, closeTo(1.25, 0.001));
+
+    // Small pull near chord snaps back to completely straight (0.0)
+    final snappedStraight = straight.bendOffsetFromWorldPoint(
+      const Offset(0.5, 1.015),
+    );
+    expect(snappedStraight, 0.0);
+
+    // Larger pull computes exact bend offset
+    final pulledBend = straight.bendOffsetFromWorldPoint(
+      const Offset(0.5, 1.25),
+    );
+    expect(pulledBend, closeTo(0.25, 0.01));
+
+    // Exact length setter preserves curved arc shape and reaches target arc length
+    final resized = bent.withExactLength(2.0);
+    expect(resized.isBent, isTrue);
+    expect(resized.lengthMeters, closeTo(2.0, 0.01));
+  });
+
+  test(
+    'DesignConfig multi-point spline, under-arch strip, and bent metals transfer exact lengths to Sąmata',
+    () async {
+      await MetalsStore.instance.ensureLoaded();
+      final store = MetalsStore.instance;
+
+      const straightCfg = DesignConfig(
+        template: DesignTemplate.doubleGate,
+        widthMeters: 4.0,
+        heightMeters: 1.8,
+        barSpacingCm: 12.0,
+      );
+      final straightSummary = straightCfg.calculateSummary();
+
+      final waveCfg = straightCfg.copyWith(
+        topControlPoints: const [
+          TopControlPoint(id: 'p1', t: 0.25, offsetMeters: 0.25),
+          TopControlPoint(id: 'p2', t: 0.75, offsetMeters: -0.15),
+        ],
+        hasUnderArchStrip: true,
+        underArchOffsetMeters: 0.18,
+      );
+
+      // Curve passes through both control points & anchors at edges
+      expect(waveCfg.topHeightAt(0.0), closeTo(1.8, 0.001));
+      expect(waveCfg.topHeightAt(1.0), closeTo(2.05, 0.005));
+      expect(waveCfg.topHeightAt(3.0), closeTo(1.65, 0.005));
+      expect(waveCfg.topHeightAt(4.0), closeTo(1.8, 0.001));
+
+      // Under-arch strip stays parallel at 18 cm below top curve everywhere
+      expect(waveCfg.underArchStripHeightAt(1.0), closeTo(2.05 - 0.18, 0.005));
+      expect(waveCfg.underArchStripHeightAt(3.0), closeTo(1.65 - 0.18, 0.005));
+
+      final waveSummary = waveCfg.calculateSummary();
+      expect(
+        waveSummary.frameLengthMeters,
+        greaterThan(straightSummary.frameLengthMeters),
+      );
+      expect(waveSummary.underArchStripLengthMeters, greaterThan(4.0));
+
+      // Vertical bars adapt to wave peak (left) vs valley (right)
+      final leftBar = waveSummary.verticalBars.firstWhere(
+        (b) => (b.xMeters - 1.0).abs() < 0.12,
+      );
+      final rightBar = waveSummary.verticalBars.firstWhere(
+        (b) => (b.xMeters - 3.0).abs() < 0.12,
+      );
+      expect(leftBar.topY, greaterThan(rightBar.topY + 0.30));
+
+      // Straighten resets bends cleanly
+      final reset = waveCfg.straightenTop();
+      expect(reset.hasCustomTopBends, isFalse);
+      expect(reset.topShape, TopShape.straight);
+      expect(reset.topHeightAt(1.0), closeTo(1.8, 0.001));
+
+      // Transfer to Sąmata includes curved under-arch strip + bent placed metal arc length
+      const bentExtra = PlacedMetal(
+        id: 'bent_extra',
+        metalId: 'flat_30x4',
+        metalName: 'Juosta 30x4',
+        x1Meters: 0.0,
+        y1Meters: 0.8,
+        x2Meters: 1.0,
+        y2Meters: 0.8,
+        bendOffsetMeters: 0.25,
+      );
+
+      final estimate = DesignToEstimateBuilder.buildEstimate(
+        config: waveCfg,
+        summary: waveSummary,
+        ornaments: const [],
+        placedMetals: const [bentExtra],
+        store: store,
+        frameMetal: store.findById('pipe_60x40x2')!,
+        barMetal: store.findById('solid_bar_12x12')!,
+        underArchStripMetal: store.findById('flat_40x4')!,
+      );
+
+      final stripLine =
+          estimate.metals.firstWhere((l) => l.metalId == 'flat_40x4');
+      expect(
+        stripLine.quantity,
+        closeTo(waveSummary.underArchStripLengthMeters, 0.02),
+      );
+
+      final bentLine =
+          estimate.metals.firstWhere((l) => l.metalId == 'flat_30x4');
+      expect(bentLine.quantity, closeTo(bentExtra.lengthMeters, 0.02));
+      expect(bentLine.quantity, greaterThan(1.14));
+    },
+  );
+
+  testWidgets('Adds parallel "Juosta po arka" strip and transfers it into Sąmata', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      const KalvioSamataApp(enableAutoUpdateCheck: false),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(NavigationBar),
+        matching: find.text('Dizainas'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Tap "+ Juosta po arka"
+    await tester.tap(find.text('+ Juosta po arka'));
+    await tester.pumpAndSettle();
+
+    // Info card shows default Juosta 40x4 with 18 cm gap
+    expect(find.text('Juosta 40x4'), findsOneWidget);
+    expect(find.textContaining('Tarpas: 18 cm'), findsOneWidget);
+
+    // Open transfer sheet and verify strip selector appears
+    await tester.tap(find.text('Į sąmatą'));
+    await tester.pumpAndSettle();
+    expect(find.text('Juosta po arka (tarpas 18 cm)'), findsOneWidget);
+
+    final createBtn = find.text('Sukurti sąmatą');
+    await tester.ensureVisible(createBtn);
+    await tester.tap(createBtn);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Redaguoti sąmatą'), findsOneWidget);
+    expect(find.text('Juosta 40x4'), findsOneWidget);
+  });
+
   testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (
     WidgetTester tester,
   ) async {

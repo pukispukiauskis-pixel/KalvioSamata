@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -20,6 +21,9 @@ import 'samata_editor_screen.dart';
 enum _CanvasDragMode {
   none,
   archHandle,
+  topControlPoint,
+  pendingTopRailBend,
+  dragUnderArchStrip,
   moveOrnament,
   resizeCorner,
   resizeWidth,
@@ -28,6 +32,7 @@ enum _CanvasDragMode {
   moveMetal,
   dragMetalStart,
   dragMetalEnd,
+  bendMetal,
 }
 
 class DizainasScreen extends StatefulWidget {
@@ -50,11 +55,13 @@ class _DizainasScreenState extends State<DizainasScreen> {
   String? _selectedOrnamentId;
   SelectedTemplatePart? _selectedTemplatePart;
   int? _selectedBarIndex;
+  String? _activeTopControlPointId;
 
   // Template metal assignments (used for info card + pre-filled in "Į sąmatą")
   String _templateFrameMetalId = 'pipe_60x40x2';
   String _templateBarMetalId = 'solid_bar_12x12';
   String _templateRailMetalId = 'c_rail_70x70x4';
+  String _underArchStripMetalId = 'flat_40x4';
 
   bool _controlsExpanded = true;
 
@@ -66,6 +73,12 @@ class _DizainasScreenState extends State<DizainasScreen> {
   bool _pointerHitInteractive = false;
   bool _isSnappedAxis = false;
 
+  // Top-rail freeform double-tap & long-press tracking
+  double? _pendingTopRailT;
+  DateTime? _lastTopRailTapTime;
+  Offset? _lastTopRailTapScenePt;
+  Timer? _longPressTimer;
+
   @override
   void initState() {
     super.initState();
@@ -74,8 +87,14 @@ class _DizainasScreenState extends State<DizainasScreen> {
 
   @override
   void dispose() {
+    _longPressTimer?.cancel();
     _transformationController.dispose();
     super.dispose();
+  }
+
+  void _cancelLongPressTimer() {
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
   }
 
   void _resetView() {
@@ -87,6 +106,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
     _selectedOrnamentId = null;
     _selectedTemplatePart = null;
     _selectedBarIndex = null;
+    _activeTopControlPointId = null;
     _isSnappedAxis = false;
   }
 
@@ -95,8 +115,38 @@ class _DizainasScreenState extends State<DizainasScreen> {
       _config = _config.selectTemplate(template);
       _selectedTemplatePart = null;
       _selectedBarIndex = null;
+      _activeTopControlPointId = null;
     });
     _resetView();
+  }
+
+  void _straightenTopRail() {
+    setState(() {
+      _config = _config.straightenTop();
+      _activeTopControlPointId = null;
+    });
+  }
+
+  void _addOrSelectUnderArchStrip() {
+    setState(() {
+      if (!_config.hasUnderArchStrip) {
+        _config = _config.copyWith(
+          hasUnderArchStrip: true,
+          underArchOffsetMeters: 0.18,
+        );
+      }
+      _clearSelection();
+      _selectedTemplatePart = SelectedTemplatePart.underArchStrip;
+    });
+  }
+
+  void _removeUnderArchStrip() {
+    setState(() {
+      _config = _config.copyWith(hasUnderArchStrip: false);
+      if (_selectedTemplatePart == SelectedTemplatePart.underArchStrip) {
+        _selectedTemplatePart = null;
+      }
+    });
   }
 
   void _updateWidth(double value) {
@@ -223,6 +273,14 @@ class _DizainasScreenState extends State<DizainasScreen> {
     });
   }
 
+  void _straightenSelectedMetal() {
+    final selected = _selectedMetal;
+    if (selected == null) {
+      return;
+    }
+    _replaceSelectedMetal(selected.copyWith(bendOffsetMeters: 0.0));
+  }
+
   void _duplicateSelectedMetal() {
     final selected = _selectedMetal;
     if (selected == null) {
@@ -327,7 +385,10 @@ class _DizainasScreenState extends State<DizainasScreen> {
       return;
     }
     final (title, currentId) = switch (part) {
-      SelectedTemplatePart.frame => ('Keisti rėmo metalą', _templateFrameMetalId),
+      SelectedTemplatePart.frame => (
+          'Keisti rėmo metalą',
+          _templateFrameMetalId,
+        ),
       SelectedTemplatePart.verticalBar => (
           'Keisti strypų metalą',
           _templateBarMetalId,
@@ -335,6 +396,10 @@ class _DizainasScreenState extends State<DizainasScreen> {
       SelectedTemplatePart.cantileverRail => (
           'Keisti gembinio bėgio profilį',
           _templateRailMetalId,
+        ),
+      SelectedTemplatePart.underArchStrip => (
+          'Keisti juostos po arka metalą',
+          _underArchStripMetalId,
         ),
     };
 
@@ -350,6 +415,8 @@ class _DizainasScreenState extends State<DizainasScreen> {
               _templateBarMetalId = item.id;
             case SelectedTemplatePart.cantileverRail:
               _templateRailMetalId = item.id;
+            case SelectedTemplatePart.underArchStrip:
+              _underArchStripMetalId = item.id;
           }
         });
       },
@@ -499,6 +566,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
       initialFrameMetalId: _templateFrameMetalId,
       initialBarMetalId: _templateBarMetalId,
       initialRailMetalId: _templateRailMetalId,
+      initialUnderArchStripMetalId: _underArchStripMetalId,
     );
 
     if (created == null || !mounted) {
@@ -558,6 +626,81 @@ class _DizainasScreenState extends State<DizainasScreen> {
     }
   }
 
+  // --- Top-Rail Freeform Bend Helpers ---
+
+  TopControlPoint _insertTopControlPointAt(double t, {double? explicitOffset}) {
+    final clampedT = t.clamp(0.06, 0.94);
+    final currentPoints = List<TopControlPoint>.from(_config.topControlPoints);
+
+    // If transitioning from a preset arch/concave into multi-point freeform mode,
+    // preserve the existing center peak/dip if the new point is far from center.
+    if (currentPoints.isEmpty &&
+        _config.topShape != TopShape.straight &&
+        (clampedT - 0.5).abs() > 0.12) {
+      final centerOffset =
+          _config.topHeightAt(_config.widthMeters * 0.5) - _config.heightMeters;
+      currentPoints.add(
+        TopControlPoint(
+          id: 'tcp_center_${DateTime.now().microsecondsSinceEpoch}',
+          t: 0.5,
+          offsetMeters: centerOffset,
+        ),
+      );
+    }
+
+    final existingY = _config.topHeightAt(clampedT * _config.widthMeters);
+    final offset = explicitOffset ?? (existingY - _config.heightMeters);
+    final newPoint = TopControlPoint(
+      id: 'tcp_${DateTime.now().microsecondsSinceEpoch}',
+      t: clampedT,
+      offsetMeters: offset,
+    );
+    currentPoints.add(newPoint);
+    currentPoints.sort((a, b) => a.t.compareTo(b.t));
+
+    setState(() {
+      _config = _config.copyWith(topControlPoints: currentPoints);
+      _activeTopControlPointId = newPoint.id;
+    });
+    return newPoint;
+  }
+
+  void _updateTopControlPoint(String id, {double? t, double? offsetMeters}) {
+    final updated = _config.topControlPoints.map((pt) {
+      if (pt.id != id) {
+        return pt;
+      }
+      return pt.copyWith(
+        t: t?.clamp(0.06, 0.94),
+        offsetMeters: offsetMeters,
+      );
+    }).toList()
+      ..sort((a, b) => a.t.compareTo(b.t));
+
+    setState(() {
+      _config = _config.copyWith(topControlPoints: updated);
+    });
+  }
+
+  void _removeTopControlPoint(String id) {
+    final remaining =
+        _config.topControlPoints.where((pt) => pt.id != id).toList();
+    setState(() {
+      _config = remaining.isEmpty
+          ? _config.straightenTop()
+          : _config.copyWith(topControlPoints: remaining);
+      _activeTopControlPointId = null;
+      _dragMode = _CanvasDragMode.none;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Lenkimo taškas pašalintas.'),
+        behavior: SnackBarBehavior.floating,
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
   // --- Canvas Hit-Testing & Gesture Math ---
 
   Offset _viewportToScene(Offset viewportPoint) {
@@ -585,7 +728,56 @@ class _DizainasScreenState extends State<DizainasScreen> {
     );
   }
 
-  bool _hitTestTemplateFrame(
+  double? _hitTestTopRailT(
+    Offset scenePt,
+    DesignCanvasTransform transform,
+    double tolerancePx,
+  ) {
+    const int samples = 32;
+    final w = _config.widthMeters;
+    double bestDist = tolerancePx;
+    double? bestT;
+
+    for (int i = 0; i < samples; i++) {
+      final t1 = i / samples;
+      final t2 = (i + 1) / samples;
+      final x1 = w * t1;
+      final x2 = w * t2;
+      final p1 = transform.toCanvas(x1, _config.topHeightAt(x1));
+      final p2 = transform.toCanvas(x2, _config.topHeightAt(x2));
+      final d = PlacedMetal.distanceToSegment(scenePt, p1, p2);
+      if (d <= bestDist) {
+        bestDist = d;
+        final worldX = transform.toWorld(scenePt).dx;
+        bestT = (worldX / w).clamp(0.06, 0.94);
+      }
+    }
+    return bestT;
+  }
+
+  bool _hitTestUnderArchStrip(
+    Offset scenePt,
+    DesignCanvasTransform transform,
+    double tolerancePx,
+  ) {
+    if (!_config.hasUnderArchStrip || _config.template.isBlankSheet) {
+      return false;
+    }
+    const int samples = 28;
+    final w = _config.widthMeters;
+    for (int i = 0; i < samples; i++) {
+      final x1 = w * (i / samples);
+      final x2 = w * ((i + 1) / samples);
+      final p1 = transform.toCanvas(x1, _config.underArchStripHeightAt(x1));
+      final p2 = transform.toCanvas(x2, _config.underArchStripHeightAt(x2));
+      if (PlacedMetal.distanceToSegment(scenePt, p1, p2) <= tolerancePx) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _hitTestTemplateFrameSides(
     Offset scenePt,
     DesignCanvasTransform transform,
     double tolerancePx,
@@ -594,35 +786,22 @@ class _DizainasScreenState extends State<DizainasScreen> {
     final leftH = _config.topHeightAt(0.0);
     final rightH = _config.topHeightAt(w);
 
-    final segments = <(Offset, Offset)>[];
-    // Left and right outer posts
-    segments.add((transform.toCanvas(0.0, 0.0), transform.toCanvas(0.0, leftH)));
-    segments.add((transform.toCanvas(w, 0.0), transform.toCanvas(w, rightH)));
-    // Bottom rail (for non-sliding gates)
+    final segments = <(Offset, Offset)>[
+      (transform.toCanvas(0.0, 0.0), transform.toCanvas(0.0, leftH)),
+      (transform.toCanvas(w, 0.0), transform.toCanvas(w, rightH)),
+    ];
     if (!_config.template.isSlidingGate) {
       segments.add((transform.toCanvas(0.0, 0.0), transform.toCanvas(w, 0.0)));
     }
-    // Double gate center stiles
     if (_config.template.hasTwoLeaves) {
       final cx = w / 2.0;
       final ch = _config.topHeightAt(cx);
       segments.add((transform.toCanvas(cx, 0.0), transform.toCanvas(cx, ch)));
     }
-    // Sliding gate diagonal tail brace
     if (_config.template.isSlidingGate) {
       segments.add((
         transform.toCanvas(w, rightH),
         transform.toCanvas(_config.totalStructureWidthMeters, 0.0),
-      ));
-    }
-    // Top profile sampled segments
-    const samples = 16;
-    for (int i = 0; i < samples; i++) {
-      final x1 = w * (i / samples);
-      final x2 = w * ((i + 1) / samples);
-      segments.add((
-        transform.toCanvas(x1, _config.topHeightAt(x1)),
-        transform.toCanvas(x2, _config.topHeightAt(x2)),
       ));
     }
 
@@ -640,6 +819,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
     Size canvasSize,
     DesignSummary summary,
   ) {
+    _cancelLongPressTimer();
     _activePointers.add(event.pointer);
     if (_activePointers.length > 1) {
       if (_dragMode != _CanvasDragMode.none) {
@@ -653,15 +833,16 @@ class _DizainasScreenState extends State<DizainasScreen> {
 
     _pointerDownLocalPos = event.localPosition;
     _pointerHitInteractive = false;
+    _pendingTopRailT = null;
 
     final transform = DesignCanvasTransform.fromSize(canvasSize, _config);
     final scenePt = _viewportToScene(event.localPosition);
     final zoom = _currentZoom;
     final handleHitRadius = 25.0 / zoom;
     final archHitRadius = 28.0 / zoom;
-    final lineHitRadius = 17.0 / zoom;
+    final lineHitRadius = 18.0 / zoom;
 
-    // 1. Selected PlacedMetal endpoint handles (highest priority)
+    // 1. Selected PlacedMetal handles (endpoint stretch + middle bend handle!)
     final selectedMetal = _selectedMetal;
     if (selectedMetal != null) {
       final p1 = transform.toCanvas(
@@ -672,12 +853,21 @@ class _DizainasScreenState extends State<DizainasScreen> {
         selectedMetal.x2Meters,
         selectedMetal.y2Meters,
       );
+      final bendHandle = transform.toCanvas(
+        selectedMetal.curveMidWorld.dx,
+        selectedMetal.curveMidWorld.dy,
+      );
+
       if ((scenePt - p1).distance <= handleHitRadius) {
         _beginDrag(_CanvasDragMode.dragMetalStart, scenePt);
         return;
       }
       if ((scenePt - p2).distance <= handleHitRadius) {
         _beginDrag(_CanvasDragMode.dragMetalEnd, scenePt);
+        return;
+      }
+      if ((scenePt - bendHandle).distance <= handleHitRadius) {
+        _beginDrag(_CanvasDragMode.bendMetal, scenePt);
         return;
       }
     }
@@ -729,8 +919,31 @@ class _DizainasScreenState extends State<DizainasScreen> {
       }
     }
 
-    // 3. Arch / Concave drag handle on non-blank templates
+    // 3. Existing Top-Rail custom control points (drag to bend, long-press to delete!)
+    if (!_config.template.isBlankSheet && _config.hasCustomTopBends) {
+      for (final cp in _config.topControlPoints) {
+        final wx = cp.t * _config.widthMeters;
+        final wy = _config.topHeightAt(wx);
+        final pt = transform.toCanvas(wx, wy);
+        if ((scenePt - pt).distance <= archHitRadius) {
+          setState(() {
+            _clearSelection();
+            _activeTopControlPointId = cp.id;
+          });
+          _beginDrag(_CanvasDragMode.topControlPoint, scenePt);
+          _longPressTimer = Timer(const Duration(milliseconds: 480), () {
+            if (mounted && _activeTopControlPointId == cp.id) {
+              _removeTopControlPoint(cp.id);
+            }
+          });
+          return;
+        }
+      }
+    }
+
+    // 4. Preset Arch / Concave center drag handle (long-press straightens!)
     if (!_config.template.isBlankSheet &&
+        !_config.hasCustomTopBends &&
         _config.topShape != TopShape.straight) {
       final archPt = transform.toCanvas(
         _config.widthMeters / 2.0,
@@ -738,16 +951,21 @@ class _DizainasScreenState extends State<DizainasScreen> {
       );
       if ((scenePt - archPt).distance <= archHitRadius) {
         _beginDrag(_CanvasDragMode.archHandle, scenePt);
+        _longPressTimer = Timer(const Duration(milliseconds: 480), () {
+          if (mounted && _dragMode == _CanvasDragMode.archHandle) {
+            _straightenTopRail();
+            setState(() => _dragMode = _CanvasDragMode.none);
+          }
+        });
         return;
       }
     }
 
-    // 4. Placed custom metal bodies (topmost first)
+    // 5. Placed custom metal bodies (topmost first — uses curve-aware hit-test!)
     for (int i = _placedMetals.length - 1; i >= 0; i--) {
       final metal = _placedMetals[i];
-      final p1 = transform.toCanvas(metal.x1Meters, metal.y1Meters);
-      final p2 = transform.toCanvas(metal.x2Meters, metal.y2Meters);
-      if (PlacedMetal.distanceToSegment(scenePt, p1, p2) <= lineHitRadius) {
+      final dist = metal.distanceToCanvasPoint(scenePt, transform.toCanvas);
+      if (dist <= lineHitRadius) {
         setState(() {
           _clearSelection();
           _selectedMetalId = metal.id;
@@ -757,7 +975,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
       }
     }
 
-    // 5. Placed ornament bodies (topmost first)
+    // 6. Placed ornament bodies (topmost first)
     final bodyPad = 12.0 / zoom;
     for (int i = _ornaments.length - 1; i >= 0; i--) {
       final ornament = _ornaments[i];
@@ -782,8 +1000,49 @@ class _DizainasScreenState extends State<DizainasScreen> {
       }
     }
 
-    // 6. Template structural elements (cantilever rail, frame, vertical bars)
+    // 7. Template interactive elements (top rail anywhere, under-arch strip, sides, vertical bars)
     if (!_config.template.isBlankSheet) {
+      // 7a. Top rail anywhere: double-tap adds a bend point, drag bends right there!
+      final topRailT = _hitTestTopRailT(scenePt, transform, 20.0 / zoom);
+      if (topRailT != null) {
+        final now = DateTime.now();
+        final isDoubleTap = _lastTopRailTapTime != null &&
+            _lastTopRailTapScenePt != null &&
+            now.difference(_lastTopRailTapTime!).inMilliseconds < 400 &&
+            (scenePt - _lastTopRailTapScenePt!).distance < 32.0 / zoom;
+
+        if (isDoubleTap) {
+          _lastTopRailTapTime = null;
+          _lastTopRailTapScenePt = null;
+          _pointerHitInteractive = true;
+          _clearSelection();
+          final existingOffset =
+              _config.topHeightAt(topRailT * _config.widthMeters) -
+                  _config.heightMeters;
+          final seededOffset =
+              existingOffset.abs() < 0.04 ? 0.20 : existingOffset;
+          _insertTopControlPointAt(topRailT, explicitOffset: seededOffset);
+          return;
+        }
+
+        _lastTopRailTapTime = now;
+        _lastTopRailTapScenePt = scenePt;
+        _pendingTopRailT = topRailT;
+        _beginDrag(_CanvasDragMode.pendingTopRailBend, scenePt);
+        return;
+      }
+
+      // 7b. Parallel "Juosta po arka" strip (tap selects, drag adjusts gap up/down!)
+      if (_hitTestUnderArchStrip(scenePt, transform, lineHitRadius)) {
+        setState(() {
+          _clearSelection();
+          _selectedTemplatePart = SelectedTemplatePart.underArchStrip;
+        });
+        _beginDrag(_CanvasDragMode.dragUnderArchStrip, scenePt);
+        return;
+      }
+
+      // 7c. Sliding gate bottom cantilever rail
       if (_config.template.isSlidingGate) {
         final railStart = transform.toCanvas(0.0, 0.0);
         final railEnd =
@@ -799,7 +1058,8 @@ class _DizainasScreenState extends State<DizainasScreen> {
         }
       }
 
-      if (_hitTestTemplateFrame(scenePt, transform, lineHitRadius)) {
+      // 7d. Outer frame side posts / bottom / tail brace
+      if (_hitTestTemplateFrameSides(scenePt, transform, lineHitRadius)) {
         _pointerHitInteractive = true;
         setState(() {
           _clearSelection();
@@ -808,7 +1068,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
         return;
       }
 
-      // Check individual vertical bars (closest within hit tolerance)
+      // 7e. Individual vertical bars
       int? closestBar;
       double bestDist = 14.0 / zoom;
       for (int i = 0; i < summary.verticalBars.length; i++) {
@@ -846,10 +1106,65 @@ class _DizainasScreenState extends State<DizainasScreen> {
       return;
     }
 
+    final downPos = _pointerDownLocalPos;
+    if (downPos != null && (event.localPosition - downPos).distance > 7.0) {
+      _cancelLongPressTimer();
+    }
+
     final transform = DesignCanvasTransform.fromSize(canvasSize, _config);
     final scenePt = _viewportToScene(event.localPosition);
 
     switch (_dragMode) {
+      case _CanvasDragMode.pendingTopRailBend:
+        if (downPos != null &&
+            (event.localPosition - downPos).distance >= 6.0 &&
+            _pendingTopRailT != null) {
+          final created = _insertTopControlPointAt(_pendingTopRailT!);
+          _activeTopControlPointId = created.id;
+          _dragMode = _CanvasDragMode.topControlPoint;
+        }
+        break;
+
+      case _CanvasDragMode.topControlPoint:
+        final id = _activeTopControlPointId;
+        if (id != null) {
+          final worldPt = transform.toWorld(scenePt);
+          final nextT = (worldPt.dx / _config.widthMeters).clamp(0.06, 0.94);
+          final minOffset = -(math.max(0.10, _config.heightMeters - 0.40));
+          final rawOffset = (worldPt.dy - _config.heightMeters).clamp(
+            minOffset,
+            DesignConfig.maxArchOffsetMeters,
+          );
+          final roundedOffset = (rawOffset * 100).round() / 100.0;
+          _updateTopControlPoint(id, t: nextT, offsetMeters: roundedOffset);
+        }
+        break;
+
+      case _CanvasDragMode.dragUnderArchStrip:
+        final worldPt = transform.toWorld(scenePt);
+        final topAtX = _config.topHeightAt(worldPt.dx);
+        final rawGap = (topAtX - worldPt.dy).clamp(
+          DesignConfig.minUnderArchOffsetMeters,
+          _config.maxUnderArchOffsetMeters,
+        );
+        final roundedGap = (rawGap * 100).round() / 100.0;
+        if ((roundedGap - _config.underArchOffsetMeters).abs() >= 0.005) {
+          setState(() {
+            _config = _config.copyWith(underArchOffsetMeters: roundedGap);
+          });
+        }
+        break;
+
+      case _CanvasDragMode.bendMetal:
+        final selected = _selectedMetal;
+        if (selected != null) {
+          final nextBend = selected.bendOffsetFromWorldPoint(
+            transform.toWorld(scenePt),
+          );
+          _replaceSelectedMetal(selected.copyWith(bendOffsetMeters: nextBend));
+        }
+        break;
+
       case _CanvasDragMode.dragMetalStart:
         final selected = _selectedMetal;
         if (selected != null) {
@@ -1035,15 +1350,29 @@ class _DizainasScreenState extends State<DizainasScreen> {
   }
 
   void _handlePointerUp(PointerEvent event) {
+    _cancelLongPressTimer();
     _activePointers.remove(event.pointer);
     final downPos = _pointerDownLocalPos;
     final wasTap =
         downPos != null && (event.localPosition - downPos).distance < 8.0;
 
+    if (wasTap && _dragMode == _CanvasDragMode.pendingTopRailBend) {
+      // Single tap on top rail selects the frame to inspect/change metal
+      setState(() {
+        _clearSelection();
+        _selectedTemplatePart = SelectedTemplatePart.frame;
+        _dragMode = _CanvasDragMode.none;
+      });
+      _pendingTopRailT = null;
+      _lastScenePoint = null;
+      return;
+    }
+
     if (wasTap && !_pointerHitInteractive) {
       if (_selectedMetalId != null ||
           _selectedOrnamentId != null ||
-          _selectedTemplatePart != null) {
+          _selectedTemplatePart != null ||
+          _activeTopControlPointId != null) {
         setState(_clearSelection);
       }
     }
@@ -1054,6 +1383,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
         _isSnappedAxis = false;
       });
     }
+    _pendingTopRailT = null;
     _lastScenePoint = null;
   }
 
@@ -1091,7 +1421,9 @@ class _DizainasScreenState extends State<DizainasScreen> {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  'Ilgis: ${formatDecimal(selectedMetal.lengthMeters)} m',
+                  selectedMetal.isBent
+                      ? 'Ilgis: ${formatDecimal(selectedMetal.lengthMeters)} m (lankas)'
+                      : 'Ilgis: ${formatDecimal(selectedMetal.lengthMeters)} m',
                   style: const TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w800,
@@ -1115,6 +1447,12 @@ class _DizainasScreenState extends State<DizainasScreen> {
                   label: 'Įvesti ilgį',
                   onTap: _enterExactMetalLength,
                 ),
+                if (selectedMetal.isBent)
+                  _QuickActionChip(
+                    icon: Icons.horizontal_rule_rounded,
+                    label: 'Ištiesinti',
+                    onTap: _straightenSelectedMetal,
+                  ),
                 _QuickActionChip(
                   icon: Icons.copy_rounded,
                   label: 'Kopijuoti',
@@ -1154,6 +1492,14 @@ class _DizainasScreenState extends State<DizainasScreen> {
           );
           lengthText =
               'Ilgis: ${formatDecimal(summary.cantileverRailLengthMeters)} m (bėgis)';
+        case SelectedTemplatePart.underArchStrip:
+          metalName = _resolveMetalName(
+            _underArchStripMetalId,
+            'Juosta 40x4',
+          );
+          final gapCm = (_config.effectiveUnderArchOffsetMeters * 100).round();
+          lengthText =
+              'Ilgis: ${formatDecimal(summary.underArchStripLengthMeters)} m · Tarpas: $gapCm cm';
         case SelectedTemplatePart.verticalBar:
           metalName = _resolveMetalName(
             _templateBarMetalId,
@@ -1175,38 +1521,63 @@ class _DizainasScreenState extends State<DizainasScreen> {
           borderRadius: BorderRadius.circular(14),
           border: Border.all(color: AppColors.accent, width: 1.3),
         ),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    metalName,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.textPrimary,
-                    ),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        metalName,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        lengthText,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.accent,
+                        ),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    lengthText,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.accent,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
-            const SizedBox(width: 8),
-            _QuickActionChip(
-              icon: Icons.swap_horiz_rounded,
-              label: 'Keisti metalą',
-              onTap: _changeSelectedTemplatePartMetal,
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                _QuickActionChip(
+                  icon: Icons.swap_horiz_rounded,
+                  label: 'Keisti metalą',
+                  onTap: _changeSelectedTemplatePartMetal,
+                ),
+                if (selectedTemplatePart == SelectedTemplatePart.frame &&
+                    _config.isTopCurved)
+                  _QuickActionChip(
+                    icon: Icons.horizontal_rule_rounded,
+                    label: 'Ištiesinti',
+                    onTap: _straightenTopRail,
+                  ),
+                if (selectedTemplatePart == SelectedTemplatePart.underArchStrip)
+                  _QuickActionChip(
+                    icon: Icons.delete_outline_rounded,
+                    label: 'Ištrinti',
+                    destructive: true,
+                    onTap: _removeUnderArchStrip,
+                  ),
+              ],
             ),
           ],
         ),
@@ -1286,9 +1657,9 @@ class _DizainasScreenState extends State<DizainasScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 1. Gaminio šablonų pasirinkimas viršuje (įskaitant „Tuščias lapas“)
+            // 1. Gaminio šablonų pasirinkimas viršuje
             SizedBox(
-              height: 44,
+              height: 42,
               child: ListView(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
@@ -1304,9 +1675,68 @@ class _DizainasScreenState extends State<DizainasScreen> {
                 ],
               ),
             ),
+            const SizedBox(height: 5),
+
+            // 2. Įrankių juosta: + Metalas, + Ornamentai, + Juosta po arka, Ištiesinti, Drobė
+            SizedBox(
+              height: 36,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                children: [
+                  _CanvasToolButton(
+                    icon: Icons.straighten_rounded,
+                    label: '+ Metalas',
+                    primary: true,
+                    onTap: _openAddMetalSheet,
+                  ),
+                  const SizedBox(width: 6),
+                  _CanvasToolButton(
+                    icon: Icons.auto_awesome_rounded,
+                    label: '+ Ornamentai',
+                    primary: true,
+                    onTap: _openOrnamentCatalog,
+                  ),
+                  if (!isBlank) ...[
+                    const SizedBox(width: 6),
+                    _CanvasToolButton(
+                      icon: _config.hasUnderArchStrip
+                          ? Icons.check_circle_outline_rounded
+                          : Icons.waves_rounded,
+                      label: '+ Juosta po arka',
+                      primary: false,
+                      highlighted: _config.hasUnderArchStrip,
+                      onTap: _addOrSelectUnderArchStrip,
+                    ),
+                    if (_config.isTopCurved) ...[
+                      const SizedBox(width: 6),
+                      _CanvasToolButton(
+                        icon: Icons.horizontal_rule_rounded,
+                        label: 'Ištiesinti',
+                        primary: false,
+                        onTap: _straightenTopRail,
+                      ),
+                    ],
+                    const SizedBox(width: 6),
+                    _CanvasToolButton(
+                      icon: _controlsExpanded
+                          ? Icons.fullscreen_rounded
+                          : Icons.tune_rounded,
+                      label: _controlsExpanded ? 'Drobė' : 'Valdikliai',
+                      primary: false,
+                      onTap: () {
+                        setState(() {
+                          _controlsExpanded = !_controlsExpanded;
+                        });
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
             const SizedBox(height: 6),
 
-            // 2. Interaktyvi 2D drobė (Canvas) su +Metalas ir +Ornamentai
+            // 3. Interaktyvi 2D drobė (Canvas)
             Expanded(
               flex: (_controlsExpanded && !isBlank) ? 12 : 22,
               child: Padding(
@@ -1355,8 +1785,14 @@ class _DizainasScreenState extends State<DizainasScreen> {
                                       selectedTemplatePart:
                                           _selectedTemplatePart,
                                       selectedBarIndex: _selectedBarIndex,
+                                      activeTopControlPointId:
+                                          _activeTopControlPointId,
                                       isDraggingArch: _dragMode ==
-                                          _CanvasDragMode.archHandle,
+                                              _CanvasDragMode.archHandle ||
+                                          _dragMode ==
+                                              _CanvasDragMode.topControlPoint,
+                                      isDraggingUnderArchStrip: _dragMode ==
+                                          _CanvasDragMode.dragUnderArchStrip,
                                       isSnappedAxis: _isSnappedAxis,
                                     ),
                                     child: const SizedBox.expand(),
@@ -1364,49 +1800,6 @@ class _DizainasScreenState extends State<DizainasScreen> {
                                 ),
                               ),
                             ),
-                            // Floating "+ Metalas" and "+ Ornamentai" buttons (top-left)
-                            Positioned(
-                              left: 8,
-                              top: 8,
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  _CanvasToolButton(
-                                    icon: Icons.straighten_rounded,
-                                    label: '+ Metalas',
-                                    primary: true,
-                                    onTap: _openAddMetalSheet,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  _CanvasToolButton(
-                                    icon: Icons.auto_awesome_rounded,
-                                    label: '+ Ornamentai',
-                                    primary: true,
-                                    onTap: _openOrnamentCatalog,
-                                  ),
-                                ],
-                              ),
-                            ),
-                            // Fullscreen toggle (for non-blank templates)
-                            if (!isBlank)
-                              Positioned(
-                                right: 8,
-                                top: 8,
-                                child: _CanvasToolButton(
-                                  icon: _controlsExpanded
-                                      ? Icons.fullscreen_rounded
-                                      : Icons.tune_rounded,
-                                  label:
-                                      _controlsExpanded ? 'Drobė' : 'Valdikliai',
-                                  primary: false,
-                                  onTap: () {
-                                    setState(() {
-                                      _controlsExpanded = !_controlsExpanded;
-                                    });
-                                  },
-                                ),
-                              ),
-                            // Helpful empty hint on blank sheet
                             if (isBlank &&
                                 _placedMetals.isEmpty &&
                                 _ornaments.isEmpty)
@@ -1435,7 +1828,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
               ),
             ),
 
-            // 3. Pasirinkto metalo, šablono elemento arba ornamento informacijos kortelė
+            // 4. Pasirinkto metalo, šablono elemento arba ornamento informacijos kortelė
             if (selectionCard != null) ...[
               const SizedBox(height: 8),
               Padding(
@@ -1444,7 +1837,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
               ),
             ],
 
-            // 4. Šablono matmenų valdikliai (nerodomi Tuščiame lape)
+            // 5. Šablono matmenų valdikliai (nerodomi Tuščiame lape)
             if (_controlsExpanded && !isBlank) ...[
               const SizedBox(height: 8),
               Flexible(
@@ -1472,15 +1865,16 @@ class _DizainasScreenState extends State<DizainasScreen> {
                                 color: AppColors.textSecondary,
                               ),
                             ),
-                            if (_config.topShape != TopShape.straight)
-                              Text(
-                                'Tempkite tašką (${(_config.effectiveArchOffsetMeters * 100).round()} cm)',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppColors.accent,
-                                ),
+                            Text(
+                              _config.hasCustomTopBends
+                                  ? 'Laisva kreivė (${_config.topControlPoints.length} tšk.)'
+                                  : 'Tempkite viršų arba 2× bakstelėkite',
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.accent,
                               ),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 6),
@@ -1490,13 +1884,15 @@ class _DizainasScreenState extends State<DizainasScreen> {
                               Expanded(
                                 child: _ShapeOptionButton(
                                   label: TopShape.values[i].label,
-                                  selected:
+                                  selected: !_config.hasCustomTopBends &&
                                       _config.topShape == TopShape.values[i],
                                   onTap: () {
                                     setState(() {
                                       _config = _config.copyWith(
                                         topShape: TopShape.values[i],
+                                        topControlPoints: const [],
                                       );
+                                      _activeTopControlPointId = null;
                                     });
                                   },
                                 ),
@@ -1607,7 +2003,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
               ),
             ],
 
-            // 5. Atnaujinta gyva suvestinė apačioje + ryškus mygtukas „Į sąmatą“
+            // 6. Atnaujinta gyva suvestinė apačioje + ryškus mygtukas „Į sąmatą“
             const SizedBox(height: 8),
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
@@ -1655,7 +2051,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
                             child: _SummaryMetric(
                               label: 'Rėmo vamzdis',
                               value:
-                                  '${formatDecimal(summary.frameLengthMeters + placedMeters)} m',
+                                  '${formatDecimal(summary.frameLengthMeters + summary.underArchStripLengthMeters + placedMeters)} m',
                             ),
                           ),
                           const _SummaryDivider(),
@@ -1802,17 +2198,23 @@ class _CanvasToolButton extends StatelessWidget {
     required this.label,
     required this.primary,
     required this.onTap,
+    this.highlighted = false,
   });
 
   final IconData icon;
   final String label;
   final bool primary;
   final VoidCallback onTap;
+  final bool highlighted;
 
   @override
   Widget build(BuildContext context) {
-    final bg = primary ? AppColors.accent : const Color(0xD9181C22);
-    final fg = primary ? const Color(0xFF111317) : AppColors.textPrimary;
+    final bg = primary
+        ? AppColors.accent
+        : (highlighted ? AppColors.accentSoft : AppColors.surface);
+    final fg = primary
+        ? const Color(0xFF111317)
+        : (highlighted ? AppColors.accent : AppColors.textPrimary);
 
     return Material(
       color: bg,
@@ -1820,13 +2222,15 @@ class _CanvasToolButton extends StatelessWidget {
         borderRadius: BorderRadius.circular(9),
         side: primary
             ? BorderSide.none
-            : const BorderSide(color: AppColors.border),
+            : BorderSide(
+                color: highlighted ? AppColors.accent : AppColors.border,
+              ),
       ),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(9),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1835,7 +2239,7 @@ class _CanvasToolButton extends StatelessWidget {
                 size: 14,
                 color: primary ? fg : AppColors.accent,
               ),
-              const SizedBox(width: 4),
+              const SizedBox(width: 5),
               Text(
                 label,
                 style: TextStyle(
