@@ -53,9 +53,7 @@ class ProjectMediaService {
       painter.paint(canvas, Size(widthPx, heightPx));
       final picture = recorder.endRecording();
       final image = await picture.toImage(widthPx.round(), heightPx.round());
-      final byteData = await image
-          .toByteData(format: ui.ImageByteFormat.png)
-          .timeout(const Duration(seconds: 3), onTimeout: () => null);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
       image.dispose();
       picture.dispose();
       if (byteData == null) {
