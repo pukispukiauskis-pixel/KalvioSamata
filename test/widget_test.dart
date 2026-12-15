@@ -692,10 +692,9 @@ void main() {
     await tester.pumpAndSettle();
 
     // Scroll template bar to reveal "Tuščias lapas"
-    await tester.drag(
-      find.text('Stumdomi (gembiniai) vartai'),
-      const Offset(-500, 0),
-    );
+    await tester.dragFrom(const Offset(720, 78), const Offset(-600, 0));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Tuščias lapas'));
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('Tuščias lapas'));
