@@ -1,0 +1,478 @@
+import 'dart:math' as math;
+
+import '../models/cutting_plan.dart';
+import '../models/estimate.dart';
+import '../models/metal_item.dart';
+import '../utils/formatters.dart';
+import 'metals_store.dart';
+
+class PlacedCutPiece {
+  const PlacedCutPiece({
+    required this.label,
+    required this.lengthMeters,
+    required this.category,
+    this.requiresSplice = false,
+    this.originalTotalLengthMeters,
+  });
+
+  final String label;
+  final double lengthMeters;
+  final CutPartCategory category;
+  final bool requiresSplice;
+  final double? originalTotalLengthMeters;
+}
+
+class StockBarPlan {
+  const StockBarPlan({
+    required this.barIndex,
+    required this.barKey,
+    required this.stockLengthMeters,
+    required this.cuts,
+    required this.usefulMeters,
+    required this.kerfMeters,
+    required this.remainderMeters,
+    required this.hasSplicedPiece,
+  });
+
+  final int barIndex;
+  final String barKey;
+  final double stockLengthMeters;
+  final List<PlacedCutPiece> cuts;
+  final double usefulMeters;
+  final double kerfMeters;
+  final double remainderMeters;
+  final bool hasSplicedPiece;
+}
+
+class ProfileCuttingPlan {
+  const ProfileCuttingPlan({
+    required this.metalId,
+    required this.metalName,
+    required this.stockLengthMeters,
+    required this.bars,
+    required this.totalUsefulMeters,
+    required this.totalKerfMeters,
+    required this.totalWasteMeters,
+    required this.wastePercent,
+    required this.unitPricePerMeter,
+    required this.totalPurchaseCostEur,
+    required this.hasSplicedParts,
+    required this.splicedPartLabels,
+  });
+
+  final String metalId;
+  final String metalName;
+  final double stockLengthMeters;
+  final List<StockBarPlan> bars;
+  final double totalUsefulMeters;
+  final double totalKerfMeters;
+  final double totalWasteMeters;
+  final double wastePercent;
+  final double unitPricePerMeter;
+  final double totalPurchaseCostEur;
+  final bool hasSplicedParts;
+  final List<String> splicedPartLabels;
+
+  int get barsToBuy => bars.length;
+  double get totalStockMeters => barsToBuy * stockLengthMeters;
+}
+
+class BoughtElementItem {
+  const BoughtElementItem({
+    required this.metalId,
+    required this.name,
+    required this.quantity,
+    required this.unitLabel,
+    required this.unitPriceEur,
+  });
+
+  final String metalId;
+  final String name;
+  final double quantity;
+  final String unitLabel;
+  final double unitPriceEur;
+
+  double get totalCostEur => quantity * unitPriceEur;
+}
+
+class CuttingOptimizationResult {
+  const CuttingOptimizationResult({
+    required this.stockLengthMeters,
+    required this.kerfMm,
+    required this.profiles,
+    required this.boughtElements,
+    required this.totalStockMeters,
+    required this.totalUsefulMeters,
+    required this.totalWasteMeters,
+    required this.overallWastePercent,
+    required this.totalLinearPurchaseCostEur,
+    required this.totalBoughtElementsCostEur,
+  });
+
+  final double stockLengthMeters;
+  final double kerfMm;
+  final List<ProfileCuttingPlan> profiles;
+  final List<BoughtElementItem> boughtElements;
+  final double totalStockMeters;
+  final double totalUsefulMeters;
+  final double totalWasteMeters;
+  final double overallWastePercent;
+  final double totalLinearPurchaseCostEur;
+  final double totalBoughtElementsCostEur;
+
+  double get totalPurchaseCostEur =>
+      totalLinearPurchaseCostEur + totalBoughtElementsCostEur;
+
+  int get totalBarsToBuy =>
+      profiles.fold<int>(0, (sum, p) => sum + p.barsToBuy);
+}
+
+class _MutableBar {
+  _MutableBar(this.stockLengthMeters);
+
+  final double stockLengthMeters;
+  final List<PlacedCutPiece> cuts = [];
+  double usedMeters = 0.0;
+  double kerfMeters = 0.0;
+
+  bool canFit(double pieceLength, double kerfM) {
+    final extraKerf = cuts.isEmpty ? 0.0 : kerfM;
+    return usedMeters + kerfMeters + extraKerf + pieceLength <=
+        stockLengthMeters + 1e-6;
+  }
+
+  void add(PlacedCutPiece piece, double kerfM) {
+    if (cuts.isNotEmpty) {
+      kerfMeters += kerfM;
+    }
+    cuts.add(piece);
+    usedMeters += piece.lengthMeters;
+  }
+}
+
+class CuttingOptimizer {
+  CuttingOptimizer._();
+
+  static CuttingOptimizationResult optimize({
+    required Estimate estimate,
+    required MetalsStore store,
+    double? stockLengthMeters,
+    double? kerfMm,
+  }) {
+    final stockLen =
+        (stockLengthMeters ?? estimate.cuttingSettings.stockLengthMeters)
+            .clamp(0.5, 24.0);
+    final kerf = (kerfMm ?? estimate.cuttingSettings.kerfMm).clamp(0.0, 20.0);
+    final kerfM = kerf / 1000.0;
+
+    // Group all linear cuts by metalId
+    final groupedCuts = <String, List<PlacedCutPiece>>{};
+    final metalNames = <String, String>{};
+
+    void addRawCut({
+      required String metalId,
+      required String metalName,
+      required PlacedCutPiece piece,
+    }) {
+      if (piece.lengthMeters <= 0.005) {
+        return;
+      }
+      final resolvedCatalog = store.findById(metalId);
+      metalNames[metalId] = resolvedCatalog?.name ?? metalName;
+      groupedCuts.putIfAbsent(metalId, () => []).add(piece);
+    }
+
+    // 1. Structural & manual cut parts saved on the estimate
+    for (final part in estimate.cutParts) {
+      final qty = math.max(1, part.quantity);
+      for (int i = 0; i < qty; i++) {
+        addRawCut(
+          metalId: part.metalId,
+          metalName: part.metalName,
+          piece: PlacedCutPiece(
+            label: part.label,
+            lengthMeters: part.lengthMeters,
+            category: part.category,
+          ),
+        );
+      }
+    }
+
+    // 2. Self-forged ornament blanks ("Lankstau pats") -> unfolded lengths included in FFD!
+    final ornamentControlledMetalIds = <String>{};
+    final boughtByKey = <String, BoughtElementItem>{};
+
+    for (final spec in estimate.ornamentSpecs) {
+      ornamentControlledMetalIds.add(spec.type.catalogMetalId);
+      final qty = math.max(1, spec.quantity);
+
+      if (spec.mode == OrnamentProductionMode.selfForged) {
+        final blankLen = (spec.unfoldedLengthMeters * 1000).round() / 1000.0;
+        final catalogMetal = store.findById(spec.forgedMetalId);
+        final metalName = catalogMetal?.name ?? spec.forgedMetalName;
+        for (int i = 0; i < qty; i++) {
+          addRawCut(
+            metalId: spec.forgedMetalId,
+            metalName: metalName,
+            piece: PlacedCutPiece(
+              label: spec.shortCutLabel,
+              lengthMeters: blankLen,
+              category: CutPartCategory.ornamentBlank,
+            ),
+          );
+        }
+      } else {
+        final catalogId = spec.type.catalogMetalId;
+        final catalogItem = store.findById(catalogId);
+        final price = catalogItem != null
+            ? store.unitPriceOf(catalogItem)
+            : spec.type.fallbackPriceEur;
+        final name = catalogItem?.name ?? spec.type.label;
+        final existing = boughtByKey[catalogId];
+        if (existing != null) {
+          boughtByKey[catalogId] = BoughtElementItem(
+            metalId: catalogId,
+            name: existing.name,
+            quantity: existing.quantity + qty,
+            unitLabel: existing.unitLabel,
+            unitPriceEur: existing.unitPriceEur,
+          );
+        } else {
+          boughtByKey[catalogId] = BoughtElementItem(
+            metalId: catalogId,
+            name: name,
+            quantity: qty.toDouble(),
+            unitLabel: 'vnt.',
+            unitPriceEur: price,
+          );
+        }
+      }
+    }
+
+    // 3. Hardware, sheets, and bought piece items from estimate.metals
+    for (final line in estimate.metals) {
+      if (ornamentControlledMetalIds.contains(line.metalId)) {
+        // Already governed by ornamentSpecs (selfForged vs bought toggle)
+        continue;
+      }
+      final isNonLinear = line.metalUnit != MetalUnit.meter;
+      if (!isNonLinear) {
+        continue;
+      }
+
+      final catalogItem = store.findById(line.metalId);
+      final unitPrice = catalogItem != null
+          ? store.unitPriceOf(catalogItem)
+          : line.pricePerUnit;
+      final existing = boughtByKey[line.metalId];
+      if (existing != null) {
+        boughtByKey[line.metalId] = BoughtElementItem(
+          metalId: line.metalId,
+          name: existing.name,
+          quantity: existing.quantity + line.quantity,
+          unitLabel: existing.unitLabel,
+          unitPriceEur: existing.unitPriceEur,
+        );
+      } else {
+        boughtByKey[line.metalId] = BoughtElementItem(
+          metalId: line.metalId,
+          name: catalogItem?.name ?? line.metalName,
+          quantity: line.quantity,
+          unitLabel: line.unit.shortLabel,
+          unitPriceEur: unitPrice,
+        );
+      }
+    }
+
+    // 4. Run First Fit Decreasing (FFD) for each metal profile separately
+    final profiles = <ProfileCuttingPlan>[];
+    for (final entry in groupedCuts.entries) {
+      final metalId = entry.key;
+      final metalName = metalNames[metalId] ?? metalId;
+      final rawPieces = entry.value;
+
+      final splicedLabels = <String>[];
+      final packablePieces = <PlacedCutPiece>[];
+
+      for (final piece in rawPieces) {
+        if (piece.lengthMeters > stockLen + 1e-6) {
+          splicedLabels.add(
+            '${piece.label} (${formatDecimal(piece.lengthMeters)} m)',
+          );
+          final totalParts = (piece.lengthMeters / stockLen).ceil();
+          double rem = piece.lengthMeters;
+          int partNo = 1;
+          while (rem > 0.005) {
+            final segLen = math.min(stockLen, rem);
+            packablePieces.add(
+              PlacedCutPiece(
+                label: '${piece.label} (sudurti $partNo/$totalParts)',
+                lengthMeters: segLen,
+                category: piece.category,
+                requiresSplice: true,
+                originalTotalLengthMeters: piece.lengthMeters,
+              ),
+            );
+            rem -= segLen;
+            partNo++;
+          }
+        } else {
+          packablePieces.add(piece);
+        }
+      }
+
+      // First Fit Decreasing: sort longest -> shortest
+      packablePieces.sort((a, b) => b.lengthMeters.compareTo(a.lengthMeters));
+
+      final mutableBars = <_MutableBar>[];
+      for (final piece in packablePieces) {
+        _MutableBar? target;
+        for (final bar in mutableBars) {
+          if (bar.canFit(piece.lengthMeters, kerfM)) {
+            target = bar;
+            break;
+          }
+        }
+        if (target == null) {
+          target = _MutableBar(stockLen);
+          mutableBars.add(target);
+        }
+        target.add(piece, kerfM);
+      }
+
+      final barPlans = <StockBarPlan>[];
+      double profileUseful = 0.0;
+      double profileKerf = 0.0;
+
+      for (int i = 0; i < mutableBars.length; i++) {
+        final b = mutableBars[i];
+        // Account for final cut kerf if there is a leftover offcut on the bar
+        double totalKerf = b.kerfMeters;
+        final rawLeft = stockLen - b.usedMeters - totalKerf;
+        if (rawLeft > kerfM + 0.001 && b.cuts.isNotEmpty) {
+          totalKerf += kerfM;
+        }
+        final remainder = math.max(0.0, stockLen - b.usedMeters - totalKerf);
+
+        profileUseful += b.usedMeters;
+        profileKerf += totalKerf;
+
+        barPlans.add(
+          StockBarPlan(
+            barIndex: i + 1,
+            barKey: '$metalId#${i + 1}',
+            stockLengthMeters: stockLen,
+            cuts: List<PlacedCutPiece>.unmodifiable(b.cuts),
+            usefulMeters: b.usedMeters,
+            kerfMeters: totalKerf,
+            remainderMeters: remainder,
+            hasSplicedPiece: b.cuts.any((c) => c.requiresSplice),
+          ),
+        );
+      }
+
+      final totalStock = barPlans.length * stockLen;
+      final totalWaste = math.max(0.0, totalStock - profileUseful);
+      final wastePct = totalStock > 0 ? (totalWaste / totalStock) * 100.0 : 0.0;
+
+      final catalogItem = store.findById(metalId);
+      double pricePerM = 0.0;
+      if (catalogItem != null) {
+        pricePerM = store.unitPriceOf(catalogItem);
+      } else {
+        for (final line in estimate.metals) {
+          if (line.metalId == metalId) {
+            pricePerM = line.pricePerUnit;
+            break;
+          }
+        }
+      }
+
+      profiles.add(
+        ProfileCuttingPlan(
+          metalId: metalId,
+          metalName: metalName,
+          stockLengthMeters: stockLen,
+          bars: barPlans,
+          totalUsefulMeters: profileUseful,
+          totalKerfMeters: profileKerf,
+          totalWasteMeters: totalWaste,
+          wastePercent: wastePct,
+          unitPricePerMeter: pricePerM,
+          totalPurchaseCostEur: totalStock * pricePerM,
+          hasSplicedParts: splicedLabels.isNotEmpty,
+          splicedPartLabels: splicedLabels,
+        ),
+      );
+    }
+
+    final boughtList = boughtByKey.values.toList();
+    final totalStockM =
+        profiles.fold<double>(0.0, (sum, p) => sum + p.totalStockMeters);
+    final totalUsefulM =
+        profiles.fold<double>(0.0, (sum, p) => sum + p.totalUsefulMeters);
+    final totalWasteM = math.max(0.0, totalStockM - totalUsefulM);
+    final overallWastePct =
+        totalStockM > 0 ? (totalWasteM / totalStockM) * 100.0 : 0.0;
+    final totalLinearCost =
+        profiles.fold<double>(0.0, (sum, p) => sum + p.totalPurchaseCostEur);
+    final totalBoughtCost =
+        boughtList.fold<double>(0.0, (sum, b) => sum + b.totalCostEur);
+
+    return CuttingOptimizationResult(
+      stockLengthMeters: stockLen,
+      kerfMm: kerf,
+      profiles: profiles,
+      boughtElements: boughtList,
+      totalStockMeters: totalStockM,
+      totalUsefulMeters: totalUsefulM,
+      totalWasteMeters: totalWasteM,
+      overallWastePercent: overallWastePct,
+      totalLinearPurchaseCostEur: totalLinearCost,
+      totalBoughtElementsCostEur: totalBoughtCost,
+    );
+  }
+
+  /// Generates a clean Lithuanian supplier order list ready to copy & paste.
+  static String formatPurchaseListText({
+    required String estimateTitle,
+    required CuttingOptimizationResult result,
+  }) {
+    final buf = StringBuffer();
+    final title =
+        estimateTitle.trim().isNotEmpty ? estimateTitle.trim() : 'Kalvio sąmata';
+    buf.writeln('PIRKIMO SĄRAŠAS – $title');
+    buf.writeln(
+      'Standartinis strypas: ${formatCompactNumber(result.stockLengthMeters)} m · Pjūvis: ${formatCompactNumber(result.kerfMm)} mm',
+    );
+    buf.writeln('');
+
+    if (result.profiles.isNotEmpty) {
+      buf.writeln('METALAS (pilni strypai):');
+      for (final p in result.profiles) {
+        buf.writeln(
+          '- ${p.metalName}: ${p.barsToBuy} vnt. (po ${formatCompactNumber(p.stockLengthMeters)} m = ${formatDecimal(p.totalStockMeters)} m) | Naudinga: ${formatDecimal(p.totalUsefulMeters)} m | Atraižos: ${formatDecimal(p.totalWasteMeters)} m (${p.wastePercent.toStringAsFixed(1)}%)',
+        );
+        if (p.hasSplicedParts) {
+          buf.writeln('  * Dėmesio – reikės sudurti: ${p.splicedPartLabels.join(', ')}');
+        }
+      }
+      buf.writeln('');
+    }
+
+    if (result.boughtElements.isNotEmpty) {
+      buf.writeln('PERKAMI ELEMENTAI (vnt. / m²):');
+      for (final item in result.boughtElements) {
+        buf.writeln(
+          '- ${item.name}: ${formatCompactNumber(item.quantity)} ${item.unitLabel}',
+        );
+      }
+      buf.writeln('');
+    }
+
+    buf.writeln(
+      'Orientacinė pirkimo suma: ${formatDecimal(result.totalPurchaseCostEur)} € (bendros atraižos: ${result.overallWastePercent.toStringAsFixed(1)}%)',
+    );
+    return buf.toString().trim();
+  }
+}

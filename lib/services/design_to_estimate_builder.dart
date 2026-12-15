@@ -1,3 +1,4 @@
+import '../models/cutting_plan.dart';
 import '../models/design_config.dart';
 import '../models/estimate.dart';
 import '../models/metal_item.dart';
@@ -90,7 +91,36 @@ class DesignToEstimateBuilder {
     final now = DateTime.now();
     final baseTs = now.microsecondsSinceEpoch;
     final lines = <EstimateMetalLine>[];
+    final cutParts = <CutPartSpec>[];
+    final ornamentSpecs = <EstimateOrnamentSpec>[];
     int seq = 0;
+    int cutSeq = 0;
+
+    void addCutPart({
+      required String metalId,
+      required String metalName,
+      required double lengthMeters,
+      required String label,
+      required CutPartCategory category,
+      int quantity = 1,
+    }) {
+      final rounded = (lengthMeters * 1000).round() / 1000.0;
+      if (rounded <= 0.005 || quantity <= 0) {
+        return;
+      }
+      cutSeq++;
+      cutParts.add(
+        CutPartSpec(
+          id: 'cut_${baseTs}_$cutSeq',
+          metalId: metalId,
+          metalName: metalName,
+          lengthMeters: rounded,
+          label: label,
+          quantity: quantity,
+          category: category,
+        ),
+      );
+    }
 
     void addOrMergeMeterLine({
       required String metalId,
@@ -145,6 +175,27 @@ class DesignToEstimateBuilder {
           meters: frameMeters,
           standardLengthMeters: frameMetal.standardLengthMeters,
         );
+
+        for (final seg in summary.frameSegments) {
+          addCutPart(
+            metalId: frameMetal.id,
+            metalName: frameMetal.name,
+            lengthMeters: seg.lengthMeters,
+            label: seg.label,
+            category: CutPartCategory.frame,
+          );
+        }
+        if (config.template.isSlidingGate &&
+            cantileverRailMetal == null &&
+            summary.cantileverRailLengthMeters > 0) {
+          addCutPart(
+            metalId: frameMetal.id,
+            metalName: frameMetal.name,
+            lengthMeters: summary.cantileverRailLengthMeters,
+            label: 'Apatinis bėgis',
+            category: CutPartCategory.rail,
+          );
+        }
       }
 
       if (barMetal != null && summary.verticalBarsTotalLengthMeters > 0) {
@@ -156,6 +207,16 @@ class DesignToEstimateBuilder {
           meters: summary.verticalBarsTotalLengthMeters,
           standardLengthMeters: barMetal.standardLengthMeters,
         );
+
+        for (int i = 0; i < summary.verticalBars.length; i++) {
+          addCutPart(
+            metalId: barMetal.id,
+            metalName: barMetal.name,
+            lengthMeters: summary.verticalBars[i].lengthMeters,
+            label: 'Strypas #${i + 1}',
+            category: CutPartCategory.verticalBar,
+          );
+        }
       }
 
       if (config.template.isSlidingGate) {
@@ -168,6 +229,13 @@ class DesignToEstimateBuilder {
             pricePerUnit: store.unitPriceOf(cantileverRailMetal),
             meters: summary.cantileverRailLengthMeters,
             standardLengthMeters: cantileverRailMetal.standardLengthMeters,
+          );
+          addCutPart(
+            metalId: cantileverRailMetal.id,
+            metalName: cantileverRailMetal.name,
+            lengthMeters: summary.cantileverRailLengthMeters,
+            label: 'Gembinis bėgis',
+            category: CutPartCategory.rail,
           );
         }
 
@@ -193,19 +261,30 @@ class DesignToEstimateBuilder {
 
       if (config.hasUnderArchStrip && summary.underArchStripLengthMeters > 0) {
         final stripItem = underArchStripMetal ?? store.findById('flat_40x4');
+        final stripId = stripItem?.id ?? 'flat_40x4';
+        final stripName = stripItem?.name ?? 'Juosta 40x4';
         addOrMergeMeterLine(
-          metalId: stripItem?.id ?? 'flat_40x4',
-          metalName: stripItem?.name ?? 'Juosta 40x4',
+          metalId: stripId,
+          metalName: stripName,
           weightPerUnit: stripItem?.weightPerUnit ?? 1.26,
           pricePerUnit:
               stripItem != null ? store.unitPriceOf(stripItem) : 1.64,
           meters: summary.underArchStripLengthMeters,
           standardLengthMeters: stripItem?.standardLengthMeters ?? 6.0,
         );
+        for (final seg in summary.underArchStripSegments) {
+          addCutPart(
+            metalId: stripId,
+            metalName: stripName,
+            lengthMeters: seg.lengthMeters,
+            label: seg.label,
+            category: CutPartCategory.underArchStrip,
+          );
+        }
       }
     }
 
-    // 4. All custom placed metals from the canvas (grouped & merged by metalId!)
+    // 4. All custom placed metals from the canvas (grouped for Estimate lines + exact individual cuts!)
     final groupedPlaced = groupPlacedMetals(placedMetals);
     for (final group in groupedPlaced) {
       final catalogItem = store.findById(group.metalId);
@@ -218,8 +297,61 @@ class DesignToEstimateBuilder {
         standardLengthMeters: catalogItem?.standardLengthMeters ?? 6.0,
       );
     }
+    for (int i = 0; i < placedMetals.length; i++) {
+      final pm = placedMetals[i];
+      final catalogItem = store.findById(pm.metalId);
+      addCutPart(
+        metalId: catalogItem?.id ?? pm.metalId,
+        metalName: catalogItem?.name ?? pm.metalName,
+        lengthMeters: pm.lengthMeters,
+        label: pm.isBent
+            ? 'Pridėtas lankas #${i + 1}'
+            : 'Pridėta detalė #${i + 1}',
+        category: CutPartCategory.custom,
+      );
+    }
 
-    // 5. All canvas ornaments grouped by OrnamentType
+    // 5. All canvas ornaments grouped by OrnamentType (for Estimate lines) AND grouped by type+size for exact blank cutting specs
+    final defaultForgedBar = store.findById('solid_bar_12x12') ??
+        store.findById('flat_20x4') ??
+        store.items.firstWhere(
+          (i) => i.unit == MetalUnit.meter,
+          orElse: () => store.items.first,
+        );
+    final groupedOrnaments = <String, ({OrnamentType type, double w, double h, int count})>{};
+    for (final orn in ornaments) {
+      final rw = (orn.widthMeters * 100).round() / 100.0;
+      final rh = (orn.heightMeters * 100).round() / 100.0;
+      final key = '${orn.type.name}_${rw}_$rh';
+      final prev = groupedOrnaments[key];
+      if (prev != null) {
+        groupedOrnaments[key] = (
+          type: prev.type,
+          w: prev.w,
+          h: prev.h,
+          count: prev.count + 1,
+        );
+      } else {
+        groupedOrnaments[key] = (type: orn.type, w: rw, h: rh, count: 1);
+      }
+    }
+    int ornSeq = 0;
+    for (final entry in groupedOrnaments.values) {
+      ornSeq++;
+      ornamentSpecs.add(
+        EstimateOrnamentSpec(
+          id: 'ospec_${baseTs}_$ornSeq',
+          type: entry.type,
+          widthMeters: entry.w,
+          heightMeters: entry.h,
+          quantity: entry.count,
+          mode: OrnamentProductionMode.defaultFor(entry.type),
+          forgedMetalId: defaultForgedBar.id,
+          forgedMetalName: defaultForgedBar.name,
+        ),
+      );
+    }
+
     final ornamentCounts = countOrnamentsByType(ornaments);
     for (final entry in ornamentCounts.entries) {
       final type = entry.key;
@@ -253,6 +385,8 @@ class DesignToEstimateBuilder {
       updatedAt: now,
       metals: lines,
       wastePercent: 10.0,
+      cutParts: cutParts,
+      ornamentSpecs: ornamentSpecs,
     );
   }
 }

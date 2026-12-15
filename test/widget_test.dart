@@ -8,12 +8,14 @@ import 'package:http/testing.dart';
 import 'package:image/image.dart' as img;
 import 'package:kalvio_samata/data/metals_catalog.dart';
 import 'package:kalvio_samata/main.dart';
+import 'package:kalvio_samata/models/cutting_plan.dart';
 import 'package:kalvio_samata/models/design_config.dart';
 import 'package:kalvio_samata/models/estimate.dart';
 import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/models/ornament.dart';
 import 'package:kalvio_samata/models/placed_metal.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
+import 'package:kalvio_samata/services/cutting_optimizer.dart';
 import 'package:kalvio_samata/services/design_2d_extractor_service.dart';
 import 'package:kalvio_samata/services/design_2d_handoff.dart';
 import 'package:kalvio_samata/services/design_to_estimate_builder.dart';
@@ -1383,6 +1385,228 @@ void main() {
       await tester.tap(find.text('Blueprint'));
       await tester.pumpAndSettle();
       expect(find.text('2 vnt.'), findsOneWidget);
+    },
+  );
+
+  test(
+    'CuttingOptimizer computes ornament unfolded blanks, FFD packing, kerf, splices, and toggle modes',
+    () async {
+      await MetalsStore.instance.ensureLoaded();
+      final store = MetalsStore.instance;
+
+      // Circle ring blank length must equal pi * diameter (~0.8796 m for d=0.28 m)
+      expect(
+        OrnamentUnfoldedMath.unfoldedLengthMeters(
+          OrnamentType.circleRing,
+          0.28,
+          0.28,
+        ),
+        closeTo(3.14159265 * 0.28, 0.002),
+      );
+      expect(
+        OrnamentUnfoldedMath.unfoldedLengthMeters(
+          OrnamentType.cScroll,
+          0.28,
+          0.38,
+        ),
+        greaterThan(0.55),
+      );
+      expect(
+        OrnamentProductionMode.defaultFor(OrnamentType.cScroll),
+        OrnamentProductionMode.selfForged,
+      );
+      expect(
+        OrnamentProductionMode.defaultFor(OrnamentType.spearhead),
+        OrnamentProductionMode.bought,
+      );
+
+      // Build arched double gate with under-arch strip, 4 C-scrolls, 4 spearheads, and an oversized 6.5m beam
+      const config = DesignConfig(
+        template: DesignTemplate.doubleGate,
+        widthMeters: 4.0,
+        heightMeters: 1.8,
+        topShape: TopShape.arch,
+        archOffsetMeters: 0.30,
+        barSpacingCm: 14.0,
+        hasUnderArchStrip: true,
+        underArchOffsetMeters: 0.18,
+      );
+      final summary = config.calculateSummary();
+      final ornaments = [
+        for (int i = 0; i < 4; i++)
+          PlacedOrnament(
+            id: 'c$i',
+            type: OrnamentType.cScroll,
+            centerXMeters: 0.5 + i * 0.8,
+            centerYMeters: 0.9,
+            widthMeters: 0.28,
+            heightMeters: 0.38,
+          ),
+        for (int i = 0; i < 4; i++)
+          PlacedOrnament(
+            id: 'sp$i',
+            type: OrnamentType.spearhead,
+            centerXMeters: 0.5 + i * 0.8,
+            centerYMeters: 1.85,
+            widthMeters: 0.14,
+            heightMeters: 0.24,
+          ),
+      ];
+      const oversizedBeam = PlacedMetal(
+        id: 'beam_long',
+        metalId: 'c_rail_70x70x4',
+        metalName: 'C-profilis 70x70x4',
+        x1Meters: 0.0,
+        y1Meters: 0.0,
+        x2Meters: 6.5,
+        y2Meters: 0.0,
+      );
+
+      final estimate = DesignToEstimateBuilder.buildEstimate(
+        config: config,
+        summary: summary,
+        ornaments: ornaments,
+        placedMetals: const [oversizedBeam],
+        store: store,
+        frameMetal: store.findById('pipe_60x40x2')!,
+        barMetal: store.findById('solid_bar_12x12')!,
+        underArchStripMetal: store.findById('flat_40x4')!,
+      );
+
+      // Exact cuts preserved on Estimate + JSON round-trip
+      expect(estimate.cutParts.length, greaterThan(summary.verticalBarCount + 8));
+      expect(estimate.ornamentSpecs.length, 2);
+      final restored = Estimate.fromJson(estimate.toJson());
+      expect(restored.cutParts.length, estimate.cutParts.length);
+      expect(restored.ornamentSpecs.length, estimate.ornamentSpecs.length);
+
+      // Run 1D FFD optimizer (6.0 m stock, 3 mm kerf)
+      final plan = CuttingOptimizer.optimize(
+        estimate: estimate,
+        store: store,
+        stockLengthMeters: 6.0,
+        kerfMm: 3.0,
+      );
+
+      // C-scrolls ("Lankstau pats") must be included as ornamentBlank cuts in solid_bar_12x12!
+      final barProfile = plan.profiles.firstWhere(
+        (p) => p.metalId == 'solid_bar_12x12',
+      );
+      final blankCuts = barProfile.bars
+          .expand((b) => b.cuts)
+          .where((c) => c.category == CutPartCategory.ornamentBlank)
+          .toList();
+      expect(blankCuts.length, 4);
+
+      // Oversized 6.5m C-rail must be flagged for splicing!
+      final railProfile = plan.profiles.firstWhere(
+        (p) => p.metalId == 'c_rail_70x70x4',
+      );
+      expect(railProfile.hasSplicedParts, isTrue);
+      expect(railProfile.barsToBuy, 2);
+
+      // Bought elements contain spearheads (4 vnt.) but NOT self-forged C-scrolls
+      expect(
+        plan.boughtElements.any((b) => b.metalId == 'forged_spearhead'),
+        isTrue,
+      );
+      expect(
+        plan.boughtElements.any((b) => b.metalId == 'forged_c_element'),
+        isFalse,
+      );
+
+      // Toggling C-scroll to "Perku gatavą" moves it to boughtElements
+      final boughtSpecs = estimate.ornamentSpecs
+          .map(
+            (s) => s.type == OrnamentType.cScroll
+                ? s.copyWith(mode: OrnamentProductionMode.bought)
+                : s,
+          )
+          .toList();
+      final planBought = CuttingOptimizer.optimize(
+        estimate: estimate.copyWith(ornamentSpecs: boughtSpecs),
+        store: store,
+      );
+      expect(
+        planBought.boughtElements.any((b) => b.metalId == 'forged_c_element'),
+        isTrue,
+      );
+
+      // Formatted supplier text includes bars & bought elements
+      final supplierText = CuttingOptimizer.formatPurchaseListText(
+        estimateTitle: estimate.title,
+        result: plan,
+      );
+      expect(supplierText, contains('PIRKIMO SĄRAŠAS'));
+      expect(supplierText, contains('60x40x2 vamzdis'));
+      expect(supplierText, contains('Ietigalis'));
+    },
+  );
+
+  testWidgets(
+    'Transfers 2D design to Sąmata and opens Pjovimo žiniaraštis with both tabs',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(
+        const KalvioSamataApp(enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Dizainas tab
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('Dizainas'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Add a C-elementas and an Ietigalis
+      await tester.tap(find.text('+ Ornamentai'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('C-elementas'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('+ Ornamentai'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Ietigalis'));
+      await tester.pumpAndSettle();
+
+      // Transfer to Sąmata
+      await tester.tap(find.text('Į sąmatą'));
+      await tester.pumpAndSettle();
+      final createBtn = find.text('Sukurti sąmatą');
+      await tester.ensureVisible(createBtn);
+      await tester.tap(createBtn);
+      await tester.pumpAndSettle();
+
+      // Open Pjovimo žiniaraštis right from SamataEditorScreen
+      final cuttingBtn = find.textContaining('Pjovimo žiniaraštis');
+      expect(cuttingBtn, findsOneWidget);
+      await tester.tap(cuttingBtn);
+      await tester.pumpAndSettle();
+
+      // Tab 1: Pirkimo sąrašas
+      expect(find.text('Pirkimo sąrašas'), findsOneWidget);
+      expect(find.text('Pjovimo schema'), findsOneWidget);
+      expect(find.text('Bendra pirkimo kaina'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Kopijuoti pirkimo sąrašą'),
+        220,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.text('Perkami elementai (vnt.)'), findsOneWidget);
+      expect(find.text('Ietigalis'), findsOneWidget);
+      expect(find.text('Kopijuoti pirkimo sąrašą'), findsOneWidget);
+
+      // Tab 2: Pjovimo schema with workshop checkboxes
+      await tester.tap(find.text('Pjovimo schema'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Strypas #1'), findsWidgets);
+      final firstCheckbox = find.byType(Checkbox).first;
+      await tester.tap(firstCheckbox);
+      await tester.pumpAndSettle();
+      expect(tester.widget<Checkbox>(firstCheckbox).value, isTrue);
     },
   );
 

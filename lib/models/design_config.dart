@@ -103,6 +103,16 @@ class VerticalBarSegment {
   double get lengthMeters => math.max(0.0, topY - bottomY);
 }
 
+class NamedCutSegment {
+  const NamedCutSegment({
+    required this.label,
+    required this.lengthMeters,
+  });
+
+  final String label;
+  final double lengthMeters;
+}
+
 class DesignSummary {
   const DesignSummary({
     required this.frameLengthMeters,
@@ -114,6 +124,8 @@ class DesignSummary {
     required this.edgeHeightMeters,
     required this.centerHeightMeters,
     required this.totalStructureWidthMeters,
+    this.frameSegments = const [],
+    this.underArchStripSegments = const [],
   });
 
   final double frameLengthMeters;
@@ -125,6 +137,8 @@ class DesignSummary {
   final double edgeHeightMeters;
   final double centerHeightMeters;
   final double totalStructureWidthMeters;
+  final List<NamedCutSegment> frameSegments;
+  final List<NamedCutSegment> underArchStripSegments;
 
   int get verticalBarCount => verticalBars.length;
 }
@@ -425,6 +439,8 @@ class DesignConfig {
     double frameLength = 0.0;
     double cantileverRailLength = 0.0;
     double underArchStripLength = 0.0;
+    final frameSegments = <NamedCutSegment>[];
+    final underArchStripSegments = <NamedCutSegment>[];
 
     if (template.hasTwoLeaves) {
       final halfGap = doubleGateCenterGapMeters / 2.0;
@@ -436,25 +452,56 @@ class DesignConfig {
           _computeCurveArcLength(rightStart, widthMeters, topHeightAt);
       final leftBottom = math.max(0.0, leftEnd);
       final rightBottom = math.max(0.0, widthMeters - rightStart);
+      final rightEdgeH = topHeightAt(widthMeters);
+      final topSuffix = isTopCurved ? ' (arka)' : '';
+
+      frameSegments.addAll([
+        NamedCutSegment(label: 'Rėmo apačia (kairė)', lengthMeters: leftBottom),
+        NamedCutSegment(label: 'Rėmo apačia (dešinė)', lengthMeters: rightBottom),
+        NamedCutSegment(
+          label: 'Rėmo viršus (kairė$topSuffix)',
+          lengthMeters: leftTopArc,
+        ),
+        NamedCutSegment(
+          label: 'Rėmo viršus (dešinė$topSuffix)',
+          lengthMeters: rightTopArc,
+        ),
+        NamedCutSegment(label: 'Kairys kraštas', lengthMeters: edgeHeight),
+        NamedCutSegment(label: 'Dešinys kraštas', lengthMeters: rightEdgeH),
+        NamedCutSegment(label: 'Vidurio statramstis (k.)', lengthMeters: centerHeight),
+        NamedCutSegment(label: 'Vidurio statramstis (d.)', lengthMeters: centerHeight),
+      ]);
 
       frameLength = leftBottom +
           rightBottom +
           leftTopArc +
           rightTopArc +
-          (2.0 * edgeHeight) +
+          edgeHeight +
+          rightEdgeH +
           (2.0 * centerHeight);
 
       if (hasUnderArchStrip) {
-        underArchStripLength = _computeCurveArcLength(
-              frameProfileThicknessMeters,
-              leftEnd - frameProfileThicknessMeters,
-              underArchStripHeightAt,
-            ) +
-            _computeCurveArcLength(
-              rightStart + frameProfileThicknessMeters,
-              widthMeters - frameProfileThicknessMeters,
-              underArchStripHeightAt,
-            );
+        final leftStrip = _computeCurveArcLength(
+          frameProfileThicknessMeters,
+          leftEnd - frameProfileThicknessMeters,
+          underArchStripHeightAt,
+        );
+        final rightStrip = _computeCurveArcLength(
+          rightStart + frameProfileThicknessMeters,
+          widthMeters - frameProfileThicknessMeters,
+          underArchStripHeightAt,
+        );
+        underArchStripLength = leftStrip + rightStrip;
+        if (leftStrip > 0.01) {
+          underArchStripSegments.add(
+            NamedCutSegment(label: 'Juosta po arka (k.)', lengthMeters: leftStrip),
+          );
+        }
+        if (rightStrip > 0.01) {
+          underArchStripSegments.add(
+            NamedCutSegment(label: 'Juosta po arka (d.)', lengthMeters: rightStrip),
+          );
+        }
       }
 
       _populateBarsInSpan(
@@ -478,6 +525,15 @@ class DesignConfig {
       );
       final tailMidStrut = rightPostHeight * 0.5;
       cantileverRailLength = widthMeters + tailLengthMeters;
+      final topSuffix = isTopCurved ? ' (arka)' : '';
+
+      frameSegments.addAll([
+        NamedCutSegment(label: 'Rėmo viršus$topSuffix', lengthMeters: topArc),
+        NamedCutSegment(label: 'Kairys statramstis', lengthMeters: edgeHeight),
+        NamedCutSegment(label: 'Dešinys statramstis', lengthMeters: rightPostHeight),
+        NamedCutSegment(label: 'Atsvaros įstrižainė', lengthMeters: diagonalBrace),
+        NamedCutSegment(label: 'Atsvaros statramstis', lengthMeters: tailMidStrut),
+      ]);
 
       frameLength = cantileverRailLength +
           topArc +
@@ -492,6 +548,14 @@ class DesignConfig {
           widthMeters - frameProfileThicknessMeters,
           underArchStripHeightAt,
         );
+        if (underArchStripLength > 0.01) {
+          underArchStripSegments.add(
+            NamedCutSegment(
+              label: 'Juosta po arka',
+              lengthMeters: underArchStripLength,
+            ),
+          );
+        }
       }
 
       _populateBarsInSpan(
@@ -502,7 +566,17 @@ class DesignConfig {
       );
     } else {
       final topArc = _computeCurveArcLength(0.0, widthMeters, topHeightAt);
-      frameLength = widthMeters + topArc + (2.0 * edgeHeight);
+      final rightEdgeH = topHeightAt(widthMeters);
+      final topSuffix = isTopCurved ? ' (arka)' : '';
+
+      frameSegments.addAll([
+        NamedCutSegment(label: 'Rėmo apačia', lengthMeters: widthMeters),
+        NamedCutSegment(label: 'Rėmo viršus$topSuffix', lengthMeters: topArc),
+        NamedCutSegment(label: 'Kairys statramstis', lengthMeters: edgeHeight),
+        NamedCutSegment(label: 'Dešinys statramstis', lengthMeters: rightEdgeH),
+      ]);
+
+      frameLength = widthMeters + topArc + edgeHeight + rightEdgeH;
 
       if (hasUnderArchStrip) {
         underArchStripLength = _computeCurveArcLength(
@@ -510,6 +584,14 @@ class DesignConfig {
           widthMeters - frameProfileThicknessMeters,
           underArchStripHeightAt,
         );
+        if (underArchStripLength > 0.01) {
+          underArchStripSegments.add(
+            NamedCutSegment(
+              label: 'Juosta po arka',
+              lengthMeters: underArchStripLength,
+            ),
+          );
+        }
       }
 
       _populateBarsInSpan(
@@ -536,6 +618,8 @@ class DesignConfig {
       edgeHeightMeters: edgeHeight,
       centerHeightMeters: centerHeight,
       totalStructureWidthMeters: totalStructureWidthMeters,
+      frameSegments: frameSegments,
+      underArchStripSegments: underArchStripSegments,
     );
   }
 

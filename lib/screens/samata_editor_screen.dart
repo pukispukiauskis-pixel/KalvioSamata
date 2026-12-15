@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../models/cutting_plan.dart';
 import '../models/estimate.dart';
 import '../models/metal_item.dart';
 import '../services/estimate_storage.dart';
@@ -7,6 +8,7 @@ import '../services/metals_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_version_badge.dart';
+import 'pjovimo_ziniarastis_screen.dart';
 
 enum SamataEditorResult { saved, deleted }
 
@@ -34,6 +36,9 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
   final TextEditingController _laborController = TextEditingController();
 
   late List<EstimateMetalLine> _metals;
+  late List<CutPartSpec> _cutParts;
+  late List<EstimateOrnamentSpec> _ornamentSpecs;
+  late EstimateCuttingSettings _cuttingSettings;
   late bool _galvanizingEnabled;
   bool _isSaving = false;
 
@@ -47,6 +52,9 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
     if (existing != null) {
       _titleController.text = existing.title;
       _metals = List<EstimateMetalLine>.from(existing.metals);
+      _cutParts = List<CutPartSpec>.from(existing.cutParts);
+      _ornamentSpecs = List<EstimateOrnamentSpec>.from(existing.ornamentSpecs);
+      _cuttingSettings = existing.cuttingSettings;
       _wasteController.text = formatCompactNumber(existing.wastePercent);
       _galvanizingEnabled = existing.galvanizingEnabled;
       _galvanizingPriceController.text =
@@ -62,6 +70,9 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
           : '';
     } else {
       _metals = [];
+      _cutParts = [];
+      _ornamentSpecs = [];
+      _cuttingSettings = const EstimateCuttingSettings();
       _wasteController.text = '10';
       _galvanizingEnabled = false;
       _galvanizingPriceController.text = '1,50';
@@ -134,7 +145,29 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
       paintPrimerCost: parseNonNegativeDouble(_paintController.text),
       weldingConsumablesCost: parseNonNegativeDouble(_weldingController.text),
       laborCost: parseNonNegativeDouble(_laborController.text),
+      cutParts: List<CutPartSpec>.from(_cutParts),
+      ornamentSpecs: List<EstimateOrnamentSpec>.from(_ornamentSpecs),
+      cuttingSettings: _cuttingSettings,
     );
+  }
+
+  Future<void> _openCuttingPlan() async {
+    final current = _buildCurrentEstimate();
+    final updated = await Navigator.of(context).push<Estimate>(
+      MaterialPageRoute(
+        builder: (context) => PjovimoZiniarastisScreen(
+          estimate: current,
+          persistChanges: _isEditing,
+        ),
+      ),
+    );
+    if (updated != null && mounted) {
+      setState(() {
+        _cutParts = List<CutPartSpec>.from(updated.cutParts);
+        _ornamentSpecs = List<EstimateOrnamentSpec>.from(updated.ornamentSpecs);
+        _cuttingSettings = updated.cuttingSettings;
+      });
+    }
   }
 
   Future<void> _openMetalPicker({
@@ -310,6 +343,32 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
                           labelText: 'Pavadinimas',
                           hintText: 'pvz., Dvivėriai vartai 4x1.8m',
                           prefixIcon: Icon(Icons.title_rounded),
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: _openCuttingPlan,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppColors.accentSoft,
+                            foregroundColor: AppColors.accent,
+                            side: const BorderSide(color: AppColors.accent),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 13,
+                            ),
+                          ),
+                          icon: const Icon(Icons.content_cut_rounded, size: 19),
+                          label: Text(
+                            _cutParts.isNotEmpty || _ornamentSpecs.isNotEmpty
+                                ? 'Pjovimo žiniaraštis (${_cutParts.length} det. · ${_ornamentSpecs.length} orn.)'
+                                : 'Pjovimo žiniaraštis',
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
                         ),
                       ),
                     ],

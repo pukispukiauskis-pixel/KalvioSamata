@@ -6,6 +6,7 @@ import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_version_badge.dart';
+import 'pjovimo_ziniarastis_screen.dart';
 import 'samata_editor_screen.dart';
 
 class SamataScreen extends StatefulWidget {
@@ -69,6 +70,29 @@ class _SamataScreenState extends State<SamataScreen> {
         behavior: SnackBarBehavior.floating,
       ),
     );
+  }
+
+  Future<void> _openCuttingPlan({Estimate? estimate}) async {
+    final target = estimate ??
+        (_estimates.isNotEmpty
+            ? _estimates.first
+            : Estimate(
+                id: '',
+                title: 'Rankinis pjovimo žiniaraštis',
+                createdAt: DateTime.now(),
+                updatedAt: DateTime.now(),
+                metals: const [],
+              ));
+
+    await Navigator.of(context).push<Estimate>(
+      MaterialPageRoute(
+        builder: (context) => PjovimoZiniarastisScreen(
+          estimate: target,
+          persistChanges: target.id.isNotEmpty,
+        ),
+      ),
+    );
+    await _loadEstimates();
   }
 
   Future<void> _confirmDelete(Estimate estimate) async {
@@ -191,6 +215,32 @@ class _SamataScreenState extends State<SamataScreen> {
                       child: const Text('+ Nauja sąmata'),
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _openCuttingPlan(),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.accent,
+                        side: const BorderSide(color: AppColors.accent),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 13,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      icon: const Icon(Icons.content_cut_rounded, size: 19),
+                      label: const Text(
+                        'Pjovimo žiniaraštis',
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -259,6 +309,7 @@ class _SamataScreenState extends State<SamataScreen> {
                 _EstimateCard(
                   estimate: _estimates[i],
                   onTap: () => _openEditor(estimate: _estimates[i]),
+                  onCuttingPlan: () => _openCuttingPlan(estimate: _estimates[i]),
                   onDelete: () => _confirmDelete(_estimates[i]),
                 ),
                 if (i < _estimates.length - 1) const SizedBox(height: 12),
@@ -275,11 +326,13 @@ class _EstimateCard extends StatelessWidget {
   const _EstimateCard({
     required this.estimate,
     required this.onTap,
+    required this.onCuttingPlan,
     required this.onDelete,
   });
 
   final Estimate estimate;
   final VoidCallback onTap;
+  final VoidCallback onCuttingPlan;
   final VoidCallback onDelete;
 
   @override
@@ -359,11 +412,27 @@ class _EstimateCard extends StatelessWidget {
                     onSelected: (value) {
                       if (value == 'edit') {
                         onTap();
+                      } else if (value == 'cutting') {
+                        onCuttingPlan();
                       } else if (value == 'delete') {
                         onDelete();
                       }
                     },
                     itemBuilder: (context) => const [
+                      PopupMenuItem(
+                        value: 'cutting',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.content_cut_rounded,
+                              size: 18,
+                              color: AppColors.accent,
+                            ),
+                            SizedBox(width: 10),
+                            Text('Pjovimo žiniaraštis'),
+                          ],
+                        ),
+                      ),
                       PopupMenuItem(
                         value: 'edit',
                         child: Row(

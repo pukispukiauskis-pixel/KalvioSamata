@@ -1,3 +1,4 @@
+import 'cutting_plan.dart';
 import 'metal_item.dart';
 
 enum QuantityUnit {
@@ -139,6 +140,9 @@ class Estimate {
     this.paintPrimerCost = 0.0,
     this.weldingConsumablesCost = 0.0,
     this.laborCost = 0.0,
+    this.cutParts = const [],
+    this.ornamentSpecs = const [],
+    this.cuttingSettings = const EstimateCuttingSettings(),
   });
 
   final String id;
@@ -152,6 +156,45 @@ class Estimate {
   final double paintPrimerCost;
   final double weldingConsumablesCost;
   final double laborCost;
+  final List<CutPartSpec> cutParts;
+  final List<EstimateOrnamentSpec> ornamentSpecs;
+  final EstimateCuttingSettings cuttingSettings;
+
+  Estimate copyWith({
+    String? id,
+    String? title,
+    DateTime? createdAt,
+    DateTime? updatedAt,
+    List<EstimateMetalLine>? metals,
+    double? wastePercent,
+    bool? galvanizingEnabled,
+    double? galvanizingPricePerKg,
+    double? paintPrimerCost,
+    double? weldingConsumablesCost,
+    double? laborCost,
+    List<CutPartSpec>? cutParts,
+    List<EstimateOrnamentSpec>? ornamentSpecs,
+    EstimateCuttingSettings? cuttingSettings,
+  }) {
+    return Estimate(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+      metals: metals ?? this.metals,
+      wastePercent: wastePercent ?? this.wastePercent,
+      galvanizingEnabled: galvanizingEnabled ?? this.galvanizingEnabled,
+      galvanizingPricePerKg:
+          galvanizingPricePerKg ?? this.galvanizingPricePerKg,
+      paintPrimerCost: paintPrimerCost ?? this.paintPrimerCost,
+      weldingConsumablesCost:
+          weldingConsumablesCost ?? this.weldingConsumablesCost,
+      laborCost: laborCost ?? this.laborCost,
+      cutParts: cutParts ?? this.cutParts,
+      ornamentSpecs: ornamentSpecs ?? this.ornamentSpecs,
+      cuttingSettings: cuttingSettings ?? this.cuttingSettings,
+    );
+  }
 
   double get baseMetalWeightKg =>
       metals.fold(0.0, (sum, line) => sum + line.weightKg);
@@ -191,11 +234,16 @@ class Estimate {
       'paintPrimerCost': paintPrimerCost,
       'weldingConsumablesCost': weldingConsumablesCost,
       'laborCost': laborCost,
+      'cutParts': cutParts.map((p) => p.toJson()).toList(),
+      'ornamentSpecs': ornamentSpecs.map((o) => o.toJson()).toList(),
+      'cuttingSettings': cuttingSettings.toJson(),
     };
   }
 
   factory Estimate.fromJson(Map<String, dynamic> json) {
     final rawMetals = json['metals'] as List<dynamic>? ?? const [];
+    final rawCutParts = json['cutParts'] as List<dynamic>? ?? const [];
+    final rawOrnaments = json['ornamentSpecs'] as List<dynamic>? ?? const [];
     final now = DateTime.now();
     return Estimate(
       id: (json['id'] as String?) ?? '',
@@ -216,6 +264,17 @@ class Estimate {
       weldingConsumablesCost:
           (json['weldingConsumablesCost'] as num?)?.toDouble() ?? 0.0,
       laborCost: (json['laborCost'] as num?)?.toDouble() ?? 0.0,
+      cutParts: rawCutParts
+          .whereType<Map<String, dynamic>>()
+          .map(CutPartSpec.fromJson)
+          .toList(),
+      ornamentSpecs: rawOrnaments
+          .whereType<Map<String, dynamic>>()
+          .map(EstimateOrnamentSpec.fromJson)
+          .toList(),
+      cuttingSettings: EstimateCuttingSettings.fromJson(
+        json['cuttingSettings'] as Map<String, dynamic>?,
+      ),
     );
   }
 }
