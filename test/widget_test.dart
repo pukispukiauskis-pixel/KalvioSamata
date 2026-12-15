@@ -1977,37 +1977,39 @@ void main() {
             200,
           );
         }
-        return http.Response(
-          jsonEncode({
-            'candidates': [
-              {
-                'content': {
-                  'parts': [
-                    {
-                      'text': jsonEncode({
-                        'taskai': [
-                          {
-                            'pavadinimas': 'Rėmas',
-                            'matmuo_mm': 2000,
-                            'metalas': '50x50x2 vamzdis',
-                            'x': 0.10,
-                            'y': 0.50,
-                          },
-                          {
-                            'pavadinimas': 'Spyna',
-                            'matmuo_mm': 1000,
-                            'metalas': 'Spynos dėžutė',
-                            'x': 0.52,
-                            'y': 0.55,
-                          },
-                        ],
-                      }),
-                    },
-                  ],
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode({
+              'candidates': [
+                {
+                  'content': {
+                    'parts': [
+                      {
+                        'text': jsonEncode({
+                          'taskai': [
+                            {
+                              'pavadinimas': 'Rėmas',
+                              'matmuo_mm': 2000,
+                              'metalas': '50x50x2 vamzdis',
+                              'x': 0.10,
+                              'y': 0.50,
+                            },
+                            {
+                              'pavadinimas': 'Spyna',
+                              'matmuo_mm': 1000,
+                              'metalas': 'Spynos dėžutė',
+                              'x': 0.52,
+                              'y': 0.55,
+                            },
+                          ],
+                        }),
+                      },
+                    ],
+                  },
                 },
-              },
-            ],
-          }),
+              ],
+            }),
+          ),
           200,
         );
       });
