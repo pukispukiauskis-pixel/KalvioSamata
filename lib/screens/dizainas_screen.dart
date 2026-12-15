@@ -697,37 +697,59 @@ class _DizainasScreenState extends State<DizainasScreen> {
       return;
     }
 
-    // Automatically capture crisp 2D Blueprint PNG (and linked AI visualization JPEG if present)
-    String? blueprintPath;
-    final blueprintBytes = await ProjectMediaService.renderBlueprintPng(
-      config: _config,
-      summary: summary,
-      placedMetals: _placedMetals,
-      ornaments: _ornaments,
-    );
-    if (blueprintBytes != null) {
-      blueprintPath = await ProjectMediaService.recordBlueprint(blueprintBytes);
-    }
-
-    String? aiVisPath = ProjectMediaService.latestAiDesignPath;
-    if (_tracingImageBytes != null) {
-      aiVisPath = await ProjectMediaService.recordAiDesign(_tracingImageBytes!);
-    }
-
-    final enrichedEstimate = created.copyWith(
-      blueprintImagePath: blueprintPath,
-      aiVisualizationPath: aiVisPath,
+    final initialEstimate = created.copyWith(
+      aiVisualizationPath: ProjectMediaService.latestAiDesignPath,
     );
 
-    await EstimateStorage().upsertEstimate(enrichedEstimate);
+    await EstimateStorage().upsertEstimate(initialEstimate);
     if (!mounted) {
       return;
     }
 
+    // Capture crisp 2D Blueprint PNG (and tracing JPEG if present) asynchronously
+    // so navigating to SamataEditorScreen is instant with zero frame jank.
+    final configSnapshot = _config;
+    final placedSnapshot = List<PlacedMetal>.from(_placedMetals);
+    final ornamentsSnapshot = List<PlacedOrnament>.from(_ornaments);
+    final tracingSnapshot = _tracingImageBytes;
+    unawaited(() async {
+      String? blueprintPath;
+      final blueprintBytes = await ProjectMediaService.renderBlueprintPng(
+        config: configSnapshot,
+        summary: summary,
+        placedMetals: placedSnapshot,
+        ornaments: ornamentsSnapshot,
+      );
+      if (blueprintBytes != null) {
+        blueprintPath = await ProjectMediaService.recordBlueprint(blueprintBytes);
+      }
+
+      String? aiVisPath = initialEstimate.aiVisualizationPath;
+      if (tracingSnapshot != null) {
+        aiVisPath = await ProjectMediaService.recordAiDesign(tracingSnapshot);
+      }
+
+      if (blueprintPath != null || aiVisPath != null) {
+        final storage = EstimateStorage();
+        final all = await storage.loadEstimates();
+        for (final item in all) {
+          if (item.id == initialEstimate.id) {
+            await storage.upsertEstimate(
+              item.copyWith(
+                blueprintImagePath: blueprintPath ?? item.blueprintImagePath,
+                aiVisualizationPath: aiVisPath ?? item.aiVisualizationPath,
+              ),
+            );
+            break;
+          }
+        }
+      }
+    }());
+
     final result = await Navigator.of(context).push<SamataEditorResult>(
       MaterialPageRoute(
         builder: (context) =>
-            SamataEditorScreen(initialEstimate: enrichedEstimate),
+            SamataEditorScreen(initialEstimate: initialEstimate),
       ),
     );
 
