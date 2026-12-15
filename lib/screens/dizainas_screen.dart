@@ -14,6 +14,7 @@ import '../services/design_2d_handoff.dart';
 import '../services/estimate_storage.dart';
 import '../services/image_generation_service.dart';
 import '../services/metals_store.dart';
+import '../services/project_media_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
@@ -59,6 +60,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
 
   DesignCanvasViewMode _viewMode = DesignCanvasViewMode.workshop;
   ui.Image? _tracingImage;
+  Uint8List? _tracingImageBytes;
   bool _showTracingImage = true;
   double _tracingOpacity = 0.42;
 
@@ -121,6 +123,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
       final previous = _tracingImage;
       setState(() {
         _tracingImage = frame.image;
+        _tracingImageBytes = bytes;
         _showTracingImage = true;
       });
       previous?.dispose();
@@ -207,6 +210,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
     final previous = _tracingImage;
     setState(() {
       _tracingImage = null;
+      _tracingImageBytes = null;
       _showTracingImage = false;
     });
     previous?.dispose();
@@ -693,14 +697,37 @@ class _DizainasScreenState extends State<DizainasScreen> {
       return;
     }
 
-    await EstimateStorage().upsertEstimate(created);
+    // Automatically capture crisp 2D Blueprint PNG (and linked AI visualization JPEG if present)
+    String? blueprintPath;
+    final blueprintBytes = await ProjectMediaService.renderBlueprintPng(
+      config: _config,
+      summary: summary,
+      placedMetals: _placedMetals,
+      ornaments: _ornaments,
+    );
+    if (blueprintBytes != null) {
+      blueprintPath = await ProjectMediaService.recordBlueprint(blueprintBytes);
+    }
+
+    String? aiVisPath = ProjectMediaService.latestAiDesignPath;
+    if (_tracingImageBytes != null) {
+      aiVisPath = await ProjectMediaService.recordAiDesign(_tracingImageBytes!);
+    }
+
+    final enrichedEstimate = created.copyWith(
+      blueprintImagePath: blueprintPath,
+      aiVisualizationPath: aiVisPath,
+    );
+
+    await EstimateStorage().upsertEstimate(enrichedEstimate);
     if (!mounted) {
       return;
     }
 
     final result = await Navigator.of(context).push<SamataEditorResult>(
       MaterialPageRoute(
-        builder: (context) => SamataEditorScreen(initialEstimate: created),
+        builder: (context) =>
+            SamataEditorScreen(initialEstimate: enrichedEstimate),
       ),
     );
 

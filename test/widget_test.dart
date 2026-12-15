@@ -23,6 +23,8 @@ import 'package:kalvio_samata/services/di_foto_handoff.dart';
 import 'package:kalvio_samata/services/gemini_photo_service.dart';
 import 'package:kalvio_samata/services/image_generation_service.dart';
 import 'package:kalvio_samata/services/metals_store.dart';
+import 'package:kalvio_samata/services/pdf_proposal_service.dart';
+import 'package:kalvio_samata/services/project_media_service.dart';
 import 'package:kalvio_samata/services/settings_service.dart';
 import 'package:kalvio_samata/widgets/ornament_painter.dart';
 import 'package:kalvio_samata/widgets/update_dialog.dart';
@@ -44,6 +46,7 @@ void main() {
     SettingsService.hasApiKeyNotifier.value = false;
     DiFotoHandoff.pendingPayload.value = null;
     Design2DHandoff.pendingPayload.value = null;
+    ProjectMediaService.resetForTest();
     MetalsStore.instance.resetForTest();
   });
 
@@ -1607,6 +1610,153 @@ void main() {
       await tester.tap(firstCheckbox);
       await tester.pumpAndSettle();
       expect(tester.widget<Checkbox>(firstCheckbox).value, isTrue);
+    },
+  );
+
+  test(
+    'PdfProposalService generates valid 3-in-1 Lithuanian UTF-8 PDF with Roboto fonts, VAT, and detail modes',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      // Save master contacts via SettingsService
+      final savedSettings = await SettingsService.saveAllSettings(
+        const AiSettings(
+          businessName: 'Kalvystės dirbtuvės „Ąžuolas“',
+          businessPhone: '+370 600 12345',
+          businessEmail: 'info@kalvyste.lt',
+          businessCityNote: 'Vilnius · Pasiūlymas galioja 14 dienų',
+        ),
+      );
+      expect(savedSettings.businessName, 'Kalvystės dirbtuvės „Ąžuolas“');
+      expect(
+        PdfProposalService.buildFileName(
+          'Dvivėriai vartai 4x1.8m',
+          date: DateTime(2026, 12, 15),
+        ),
+        'Pasiulymas_Dviveriai_vartai_4x1_8m_2026-12-15.pdf',
+      );
+
+      final estimate = Estimate(
+        id: 'est_pdf_1',
+        title: 'Dvivėriai kaltiniai vartai 4.0 x 1.8 m',
+        createdAt: DateTime(2026, 12, 15),
+        updatedAt: DateTime(2026, 12, 15),
+        galvanizingEnabled: true,
+        paintPrimerCost: 90.0,
+        laborCost: 450.0,
+        metals: const [
+          EstimateMetalLine(
+            id: 'l1',
+            metalId: 'pipe_60x40x2',
+            metalName: '60x40x2 vamzdis',
+            weightPerUnit: 2.93,
+            pricePerUnit: 3.81,
+            unit: QuantityUnit.meters,
+            quantity: 16.0,
+          ),
+          EstimateMetalLine(
+            id: 'l2',
+            metalId: 'forged_rosette',
+            metalName: 'Rozetė',
+            metalUnit: MetalUnit.piece,
+            weightPerUnit: 0.80,
+            pricePerUnit: 6.50,
+            unit: QuantityUnit.pieces,
+            quantity: 4.0,
+          ),
+        ],
+      );
+
+      // Tiny sample JPEG + PNG images simulating AI visualization + 2D Blueprint
+      final imgA = img.Image(width: 48, height: 32);
+      img.fill(imgA, color: img.ColorRgb8(40, 45, 55));
+      final sampleJpeg = Uint8List.fromList(img.encodeJpg(imgA));
+
+      final imgB = img.Image(width: 48, height: 32);
+      img.fill(imgB, color: img.ColorRgb8(13, 43, 78));
+      final samplePng = Uint8List.fromList(img.encodePng(imgB));
+
+      // Mode 1: Summary-only (Be PVM) + 3-in-1 media
+      final pdfSummary = await PdfProposalService.generateProposalPdf(
+        estimate: estimate,
+        settings: savedSettings,
+        options: PdfProposalOptions(
+          clientName: 'Jonas Žukauskas (Kaunas)',
+          includeVat: false,
+          detailLevel: PdfDetailLevel.summaryOnly,
+          includeAiPhoto: true,
+          includeBlueprint: true,
+          includePricing: true,
+          aiPhotoBytes: sampleJpeg,
+          blueprintBytes: samplePng,
+          issueDate: DateTime(2026, 12, 15),
+        ),
+      );
+      expect(pdfSummary.length, greaterThan(5000));
+      expect(String.fromCharCodes(pdfSummary.take(5)), '%PDF-');
+
+      // Mode 2: Detailed materials + Su PVM (21%)
+      final pdfDetailed = await PdfProposalService.generateProposalPdf(
+        estimate: estimate,
+        settings: savedSettings,
+        options: PdfProposalOptions(
+          clientName: 'UAB „Šiaurės statyba“',
+          includeVat: true,
+          detailLevel: PdfDetailLevel.detailedMaterials,
+          includeAiPhoto: false,
+          includeBlueprint: true,
+          includePricing: true,
+          blueprintBytes: samplePng,
+          issueDate: DateTime(2026, 12, 15),
+        ),
+      );
+      expect(pdfDetailed.length, greaterThan(5000));
+      expect(String.fromCharCodes(pdfDetailed.take(5)), '%PDF-');
+    },
+  );
+
+  testWidgets(
+    'Settings saves business contacts and Sąmata opens PDF proposal prep sheet',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(
+        const KalvioSamataApp(enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      // Open Settings and save Business Contacts block
+      await tester.tap(find.byTooltip('Nustatymai').first);
+      await tester.pumpAndSettle();
+
+      final nameField = find.widgetWithText(
+        TextField,
+        'Meistro vardas arba įmonės pavadinimas',
+      );
+      await tester.ensureVisible(nameField);
+      await tester.pumpAndSettle();
+      expect(find.text('Mano kontaktai (PDF pasiūlymams)'), findsOneWidget);
+      await tester.enterText(nameField, 'Kalvystės dirbtuvės');
+      await tester.tap(find.text('Išsaugoti'));
+      await tester.pumpAndSettle();
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      // Open PDF proposal prep sheet directly from Sąmata
+      await tester.tap(find.text('PDF pasiūlymas klientui'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Rengėjas: Kalvystės dirbtuvės'), findsOneWidget);
+      expect(find.text('Be PVM'), findsOneWidget);
+      expect(find.text('Rodyti su PVM (21%)'), findsOneWidget);
+      expect(
+        find.text('Rodyti tik galutinę kainą ir aprašymą'),
+        findsOneWidget,
+      );
+      expect(find.text('Rodyti detalizuotą medžiagų sąrašą'), findsOneWidget);
+      expect(find.text('DI Dizainerio nuotrauka (JPEG)'), findsOneWidget);
+      expect(find.text('2D Blueprint techninis brėžinys'), findsOneWidget);
+      expect(find.text('Sąmata ir kaina'), findsOneWidget);
+      expect(find.text('Generuoti PDF pasiūlymą'), findsOneWidget);
     },
   );
 

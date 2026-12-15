@@ -8,6 +8,7 @@ import '../services/metals_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_version_badge.dart';
+import '../widgets/pdf_proposal_prep_sheet.dart';
 import 'pjovimo_ziniarastis_screen.dart';
 
 enum SamataEditorResult { saved, deleted }
@@ -148,6 +149,15 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
       cutParts: List<CutPartSpec>.from(_cutParts),
       ornamentSpecs: List<EstimateOrnamentSpec>.from(_ornamentSpecs),
       cuttingSettings: _cuttingSettings,
+      aiVisualizationPath: existing?.aiVisualizationPath,
+      blueprintImagePath: existing?.blueprintImagePath,
+    );
+  }
+
+  Future<void> _openPdfProposal() async {
+    await showPdfProposalPrepSheet(
+      context: context,
+      estimate: _buildCurrentEstimate(),
     );
   }
 
@@ -365,6 +375,34 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
                                 ? 'Pjovimo žiniaraštis (${_cutParts.length} det. · ${_ornamentSpecs.length} orn.)'
                                 : 'Pjovimo žiniaraštis',
                             style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          onPressed: _openPdfProposal,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF0D2B4E),
+                            foregroundColor: const Color(0xFFF0F9FF),
+                            side: const BorderSide(color: Color(0xFF38BDF8)),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 13,
+                            ),
+                          ),
+                          icon: const Icon(
+                            Icons.picture_as_pdf_rounded,
+                            size: 19,
+                            color: Color(0xFF7DD3FC),
+                          ),
+                          label: const Text(
+                            'PDF pasiūlymas klientui',
+                            style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w800,
                             ),

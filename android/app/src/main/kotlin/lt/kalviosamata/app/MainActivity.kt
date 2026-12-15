@@ -21,21 +21,36 @@ class MainActivity : FlutterActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, MEDIA_CHANNEL)
             .setMethodCallHandler { call, result ->
-                if (call.method == "saveJpegToGallery") {
-                    val bytes = call.argument<ByteArray>("bytes")
-                    val fileName = call.argument<String>("fileName") ?: "KalvioSamata_dizainas.jpg"
-                    if (bytes == null || bytes.isEmpty()) {
-                        result.error("INVALID_ARGS", "Paveikslėlio duomenys tušti.", null)
-                        return@setMethodCallHandler
+                when (call.method) {
+                    "saveJpegToGallery" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val fileName = call.argument<String>("fileName") ?: "KalvioSamata_dizainas.jpg"
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.error("INVALID_ARGS", "Paveikslėlio duomenys tušti.", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            result.success(saveJpeg(bytes, fileName))
+                        } catch (e: Exception) {
+                            result.error("SAVE_ERROR", e.message ?: "Nepavyko išsaugoti JPEG.", null)
+                        }
                     }
-                    try {
-                        val savedLocation = saveJpeg(bytes, fileName)
-                        result.success(savedLocation)
-                    } catch (e: Exception) {
-                        result.error("SAVE_ERROR", e.message ?: "Nepavyko išsaugoti JPEG.", null)
+
+                    "savePdfToDownloads" -> {
+                        val bytes = call.argument<ByteArray>("bytes")
+                        val fileName = call.argument<String>("fileName") ?: "Pasiulymas.pdf"
+                        if (bytes == null || bytes.isEmpty()) {
+                            result.error("INVALID_ARGS", "PDF duomenys tušti.", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            result.success(savePdf(bytes, fileName))
+                        } catch (e: Exception) {
+                            result.error("SAVE_ERROR", e.message ?: "Nepavyko išsaugoti PDF.", null)
+                        }
                     }
-                } else {
-                    result.notImplemented()
+
+                    else -> result.notImplemented()
                 }
             }
     }
@@ -96,6 +111,58 @@ class MainActivity : FlutterActivity() {
                 arrayOf("image/jpeg"),
                 null
             )
+            return outFile.absolutePath
+        }
+    }
+
+    private fun savePdf(bytes: ByteArray, rawFileName: String): String {
+        val safeName = if (rawFileName.lowercase().endsWith(".pdf")) {
+            rawFileName
+        } else {
+            "$rawFileName.pdf"
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = applicationContext.contentResolver
+            val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/KalvioSamata"
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Nepavyko sukurti PDF failo atsisiuntimuose.")
+
+            try {
+                resolver.openOutputStream(uri)?.use { stream ->
+                    stream.write(bytes)
+                    stream.flush()
+                } ?: throw IllegalStateException("Nepavyko įrašyti PDF failo.")
+
+                values.clear()
+                values.put(MediaStore.Downloads.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                return "$relativePath/$safeName"
+            } catch (e: Exception) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val downloadsDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "KalvioSamata"
+            )
+            if (!downloadsDir.exists()) {
+                downloadsDir.mkdirs()
+            }
+            val outFile = File(downloadsDir, safeName)
+            FileOutputStream(outFile).use { stream ->
+                stream.write(bytes)
+                stream.flush()
+            }
             return outFile.absolutePath
         }
     }

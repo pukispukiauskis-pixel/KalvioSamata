@@ -30,6 +30,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _falKeyController = TextEditingController();
   final TextEditingController _fluxModelController = TextEditingController();
 
+  // Block 3: Mano kontaktai (PDF pasiūlymams)
+  final TextEditingController _businessNameController = TextEditingController();
+  final TextEditingController _businessPhoneController = TextEditingController();
+  final TextEditingController _businessEmailController = TextEditingController();
+  final TextEditingController _businessCityNoteController =
+      TextEditingController();
+
   bool _obscureGeminiKey = true;
   bool _obscureOpenaiKey = true;
   bool _obscureAnthropicKey = true;
@@ -53,6 +60,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _geminiImageModelController.dispose();
     _falKeyController.dispose();
     _fluxModelController.dispose();
+    _businessNameController.dispose();
+    _businessPhoneController.dispose();
+    _businessEmailController.dispose();
+    _businessCityNoteController.dispose();
     super.dispose();
   }
 
@@ -74,6 +85,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _geminiImageModelController.text = settings.geminiImageModel;
       _falKeyController.text = settings.falApiKey;
       _fluxModelController.text = settings.fluxModel;
+
+      _businessNameController.text = settings.businessName;
+      _businessPhoneController.text = settings.businessPhone;
+      _businessEmailController.text = settings.businessEmail;
+      _businessCityNoteController.text = settings.businessCityNote;
       _isLoading = false;
     });
   }
@@ -94,6 +110,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         geminiImageModel: _geminiImageModelController.text.trim(),
         falApiKey: _falKeyController.text.trim(),
         fluxModel: _fluxModelController.text.trim(),
+        businessName: _businessNameController.text.trim(),
+        businessPhone: _businessPhoneController.text.trim(),
+        businessEmail: _businessEmailController.text.trim(),
+        businessCityNote: _businessCityNoteController.text.trim(),
       ),
     );
 
@@ -110,11 +130,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _geminiImageModelController.text = saved.geminiImageModel;
       _falKeyController.text = saved.falApiKey;
       _fluxModelController.text = saved.fluxModel;
+      _businessNameController.text = saved.businessName;
+      _businessPhoneController.text = saved.businessPhone;
+      _businessEmailController.text = saved.businessEmail;
+      _businessCityNoteController.text = saved.businessCityNote;
     });
 
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('DI nustatymai ir API raktai išsaugoti telefone.'),
+        content: Text('Nustatymai, kontaktai ir API raktai išsaugoti telefone.'),
         behavior: SnackBarBehavior.floating,
       ),
     );
@@ -429,6 +453,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   hint: ImageGenProvider.fluxFal.defaultModel,
                                 ),
                               ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // -------------------------------------------------------
+                    // 3 BLOKAS – Mano kontaktai (PDF pasiūlymams)
+                    // -------------------------------------------------------
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(18),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const _BlockHeader(
+                              icon: Icons.badge_outlined,
+                              title: 'Mano kontaktai (PDF pasiūlymams)',
+                              subtitle:
+                                  'Šie duomenys bus automatiškai įrašomi į klientui siunčiamo komercinio PDF pasiūlymo antraštę ir poraštę',
+                            ),
+                            const SizedBox(height: 14),
+                            TextField(
+                              controller: _businessNameController,
+                              textCapitalization: TextCapitalization.sentences,
+                              decoration: const InputDecoration(
+                                labelText:
+                                    'Meistro vardas arba įmonės pavadinimas',
+                                hintText: 'pvz., Kalvystės dirbtuvės',
+                                prefixIcon: Icon(Icons.storefront_outlined),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            TextField(
+                              controller: _businessPhoneController,
+                              keyboardType: TextInputType.phone,
+                              decoration: const InputDecoration(
+                                labelText: 'Telefonas',
+                                hintText: '+370 600 00000',
+                                prefixIcon: Icon(Icons.phone_outlined),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            TextField(
+                              controller: _businessEmailController,
+                              keyboardType: TextInputType.emailAddress,
+                              autocorrect: false,
+                              decoration: const InputDecoration(
+                                labelText: 'El. paštas',
+                                hintText: 'info@kalvyste.lt',
+                                prefixIcon: Icon(Icons.email_outlined),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            TextField(
+                              controller: _businessCityNoteController,
+                              textCapitalization: TextCapitalization.sentences,
+                              minLines: 1,
+                              maxLines: 3,
+                              decoration: const InputDecoration(
+                                labelText: 'Miestas / papildoma pastaba',
+                                hintText:
+                                    'pvz., Vilnius · Pasiūlymas galioja 14 dienų',
+                                prefixIcon: Icon(Icons.location_on_outlined),
+                              ),
                             ),
                           ],
                         ),

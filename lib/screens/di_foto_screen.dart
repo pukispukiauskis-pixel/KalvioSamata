@@ -7,6 +7,7 @@ import '../services/di_foto_handoff.dart';
 import '../services/estimate_storage.dart';
 import '../services/gemini_photo_service.dart';
 import '../services/metals_store.dart';
+import '../services/project_media_service.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
@@ -292,12 +293,19 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
     final width = _parsePositiveMetric(_widthController.text) ?? 1.0;
     final height = _parsePositiveMetric(_heightController.text) ?? 1.0;
 
-    final estimate = result.toEstimate(
-      store: MetalsStore.instance,
-      widthMeters: width,
-      heightMeters: height,
-      notes: _notesController.text,
-    );
+    String? aiVisPath;
+    if (_imageBytes != null) {
+      aiVisPath = await ProjectMediaService.recordAiDesign(_imageBytes!);
+    }
+
+    final estimate = result
+        .toEstimate(
+          store: MetalsStore.instance,
+          widthMeters: width,
+          heightMeters: height,
+          notes: _notesController.text,
+        )
+        .copyWith(aiVisualizationPath: aiVisPath);
 
     await EstimateStorage().upsertEstimate(estimate);
     if (!mounted) {

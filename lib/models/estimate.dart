@@ -143,6 +143,8 @@ class Estimate {
     this.cutParts = const [],
     this.ornamentSpecs = const [],
     this.cuttingSettings = const EstimateCuttingSettings(),
+    this.aiVisualizationPath,
+    this.blueprintImagePath,
   });
 
   final String id;
@@ -159,6 +161,8 @@ class Estimate {
   final List<CutPartSpec> cutParts;
   final List<EstimateOrnamentSpec> ornamentSpecs;
   final EstimateCuttingSettings cuttingSettings;
+  final String? aiVisualizationPath;
+  final String? blueprintImagePath;
 
   Estimate copyWith({
     String? id,
@@ -175,6 +179,8 @@ class Estimate {
     List<CutPartSpec>? cutParts,
     List<EstimateOrnamentSpec>? ornamentSpecs,
     EstimateCuttingSettings? cuttingSettings,
+    String? aiVisualizationPath,
+    String? blueprintImagePath,
   }) {
     return Estimate(
       id: id ?? this.id,
@@ -193,6 +199,8 @@ class Estimate {
       cutParts: cutParts ?? this.cutParts,
       ornamentSpecs: ornamentSpecs ?? this.ornamentSpecs,
       cuttingSettings: cuttingSettings ?? this.cuttingSettings,
+      aiVisualizationPath: aiVisualizationPath ?? this.aiVisualizationPath,
+      blueprintImagePath: blueprintImagePath ?? this.blueprintImagePath,
     );
   }
 
@@ -237,6 +245,9 @@ class Estimate {
       'cutParts': cutParts.map((p) => p.toJson()).toList(),
       'ornamentSpecs': ornamentSpecs.map((o) => o.toJson()).toList(),
       'cuttingSettings': cuttingSettings.toJson(),
+      if (aiVisualizationPath != null)
+        'aiVisualizationPath': aiVisualizationPath,
+      if (blueprintImagePath != null) 'blueprintImagePath': blueprintImagePath,
     };
   }
 
@@ -275,6 +286,8 @@ class Estimate {
       cuttingSettings: EstimateCuttingSettings.fromJson(
         json['cuttingSettings'] as Map<String, dynamic>?,
       ),
+      aiVisualizationPath: json['aiVisualizationPath'] as String?,
+      blueprintImagePath: json['blueprintImagePath'] as String?,
     );
   }
 }

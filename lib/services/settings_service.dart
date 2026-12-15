@@ -69,6 +69,10 @@ class AiSettings {
     this.geminiImageModel = 'gemini-2.5-flash-image',
     this.falApiKey = '',
     this.fluxModel = 'fal-ai/flux/schnell',
+    this.businessName = '',
+    this.businessPhone = '',
+    this.businessEmail = '',
+    this.businessCityNote = 'Pasiūlymas galioja 14 dienų',
   });
 
   final AiAnalysisProvider analysisProvider;
@@ -83,6 +87,12 @@ class AiSettings {
   final String geminiImageModel;
   final String falApiKey;
   final String fluxModel;
+
+  // Master / Company contacts for client PDF proposals
+  final String businessName;
+  final String businessPhone;
+  final String businessEmail;
+  final String businessCityNote;
 
   String get activeAnalysisApiKey => switch (analysisProvider) {
         AiAnalysisProvider.gemini => geminiApiKey.trim(),
@@ -124,6 +134,10 @@ class AiSettings {
     String? geminiImageModel,
     String? falApiKey,
     String? fluxModel,
+    String? businessName,
+    String? businessPhone,
+    String? businessEmail,
+    String? businessCityNote,
   }) {
     return AiSettings(
       analysisProvider: analysisProvider ?? this.analysisProvider,
@@ -138,6 +152,10 @@ class AiSettings {
       geminiImageModel: geminiImageModel ?? this.geminiImageModel,
       falApiKey: falApiKey ?? this.falApiKey,
       fluxModel: fluxModel ?? this.fluxModel,
+      businessName: businessName ?? this.businessName,
+      businessPhone: businessPhone ?? this.businessPhone,
+      businessEmail: businessEmail ?? this.businessEmail,
+      businessCityNote: businessCityNote ?? this.businessCityNote,
     );
   }
 }
@@ -164,6 +182,12 @@ class SettingsService {
       'kalvio_samata_gemini_image_model_v1';
   static const String _falApiKeyPref = 'kalvio_samata_fal_api_key_v1';
   static const String _fluxModelPref = 'kalvio_samata_flux_model_v1';
+
+  static const String _businessNamePref = 'kalvio_samata_business_name_v1';
+  static const String _businessPhonePref = 'kalvio_samata_business_phone_v1';
+  static const String _businessEmailPref = 'kalvio_samata_business_email_v1';
+  static const String _businessCityNotePref =
+      'kalvio_samata_business_city_note_v1';
 
   static final ValueNotifier<bool> hasApiKeyNotifier =
       ValueNotifier<bool>(false);
@@ -209,6 +233,12 @@ class SettingsService {
         prefs.getString(_fluxModelPref),
         ImageGenProvider.fluxFal.defaultModel,
       ),
+      businessName: (prefs.getString(_businessNamePref) ?? '').trim(),
+      businessPhone: (prefs.getString(_businessPhonePref) ?? '').trim(),
+      businessEmail: (prefs.getString(_businessEmailPref) ?? '').trim(),
+      businessCityNote: (prefs.getString(_businessCityNotePref) ??
+              'Pasiūlymas galioja 14 dienų')
+          .trim(),
     );
 
     settingsNotifier.value = settings;
@@ -244,6 +274,10 @@ class SettingsService {
         raw.fluxModel,
         ImageGenProvider.fluxFal.defaultModel,
       ),
+      businessName: raw.businessName.trim(),
+      businessPhone: raw.businessPhone.trim(),
+      businessEmail: raw.businessEmail.trim(),
+      businessCityNote: raw.businessCityNote.trim(),
     );
 
     final prefs = await SharedPreferences.getInstance();
@@ -268,6 +302,11 @@ class SettingsService {
     await prefs.setString(_geminiImageModelPref, cleaned.geminiImageModel);
     await _saveOrRemove(prefs, _falApiKeyPref, cleaned.falApiKey);
     await prefs.setString(_fluxModelPref, cleaned.fluxModel);
+
+    await _saveOrRemove(prefs, _businessNamePref, cleaned.businessName);
+    await _saveOrRemove(prefs, _businessPhonePref, cleaned.businessPhone);
+    await _saveOrRemove(prefs, _businessEmailPref, cleaned.businessEmail);
+    await prefs.setString(_businessCityNotePref, cleaned.businessCityNote);
 
     settingsNotifier.value = cleaned;
     hasApiKeyNotifier.value = cleaned.geminiApiKey.isNotEmpty;

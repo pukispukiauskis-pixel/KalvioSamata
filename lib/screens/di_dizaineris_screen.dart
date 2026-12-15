@@ -7,6 +7,7 @@ import '../services/design_2d_extractor_service.dart';
 import '../services/design_2d_handoff.dart';
 import '../services/di_foto_handoff.dart';
 import '../services/image_generation_service.dart';
+import '../services/project_media_service.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
@@ -295,6 +296,10 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
         yardPhotoRawBytes: _yardPhotoJpegBytes,
       );
 
+      if (!mounted) {
+        return;
+      }
+      await ProjectMediaService.recordAiDesign(result.jpegBytes);
       if (!mounted) {
         return;
       }

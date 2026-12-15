@@ -6,6 +6,7 @@ import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_version_badge.dart';
+import '../widgets/pdf_proposal_prep_sheet.dart';
 import 'pjovimo_ziniarastis_screen.dart';
 import 'samata_editor_screen.dart';
 
@@ -93,6 +94,20 @@ class _SamataScreenState extends State<SamataScreen> {
       ),
     );
     await _loadEstimates();
+  }
+
+  Future<void> _openPdfProposal({Estimate? estimate}) async {
+    final target = estimate ??
+        (_estimates.isNotEmpty
+            ? _estimates.first
+            : Estimate(
+                id: '',
+                title: 'Kalvystės gaminys',
+                createdAt: DateTime.now(),
+                updatedAt: DateTime.now(),
+                metals: const [],
+              ));
+    await showPdfProposalPrepSheet(context: context, estimate: target);
   }
 
   Future<void> _confirmDelete(Estimate estimate) async {
@@ -216,30 +231,64 @@ class _SamataScreenState extends State<SamataScreen> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      onPressed: () => _openCuttingPlan(),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.accent,
-                        side: const BorderSide(color: AppColors.accent),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 13,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: () => _openCuttingPlan(),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.accent,
+                            side: const BorderSide(color: AppColors.accent),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 13,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          icon: const Icon(Icons.content_cut_rounded, size: 18),
+                          label: const Text(
+                            'Pjovimo žiniaraštis',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
                         ),
                       ),
-                      icon: const Icon(Icons.content_cut_rounded, size: 19),
-                      label: const Text(
-                        'Pjovimo žiniaraštis',
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w800,
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: () => _openPdfProposal(),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: const Color(0xFF0D2B4E),
+                            foregroundColor: const Color(0xFFF0F9FF),
+                            side: const BorderSide(color: Color(0xFF38BDF8)),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 13,
+                            ),
+                          ),
+                          icon: const Icon(
+                            Icons.picture_as_pdf_rounded,
+                            size: 18,
+                            color: Color(0xFF7DD3FC),
+                          ),
+                          label: const Text(
+                            'PDF pasiūlymas klientui',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
                 ],
               ),
@@ -310,6 +359,7 @@ class _SamataScreenState extends State<SamataScreen> {
                   estimate: _estimates[i],
                   onTap: () => _openEditor(estimate: _estimates[i]),
                   onCuttingPlan: () => _openCuttingPlan(estimate: _estimates[i]),
+                  onPdfProposal: () => _openPdfProposal(estimate: _estimates[i]),
                   onDelete: () => _confirmDelete(_estimates[i]),
                 ),
                 if (i < _estimates.length - 1) const SizedBox(height: 12),
@@ -327,12 +377,14 @@ class _EstimateCard extends StatelessWidget {
     required this.estimate,
     required this.onTap,
     required this.onCuttingPlan,
+    required this.onPdfProposal,
     required this.onDelete,
   });
 
   final Estimate estimate;
   final VoidCallback onTap;
   final VoidCallback onCuttingPlan;
+  final VoidCallback onPdfProposal;
   final VoidCallback onDelete;
 
   @override
@@ -414,11 +466,27 @@ class _EstimateCard extends StatelessWidget {
                         onTap();
                       } else if (value == 'cutting') {
                         onCuttingPlan();
+                      } else if (value == 'pdf') {
+                        onPdfProposal();
                       } else if (value == 'delete') {
                         onDelete();
                       }
                     },
                     itemBuilder: (context) => const [
+                      PopupMenuItem(
+                        value: 'pdf',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.picture_as_pdf_rounded,
+                              size: 18,
+                              color: Color(0xFF38BDF8),
+                            ),
+                            SizedBox(width: 10),
+                            Text('PDF pasiūlymas klientui'),
+                          ],
+                        ),
+                      ),
                       PopupMenuItem(
                         value: 'cutting',
                         child: Row(
