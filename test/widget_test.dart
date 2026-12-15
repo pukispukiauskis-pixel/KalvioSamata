@@ -707,7 +707,7 @@ void main() {
 
     await tester.enterText(
       find.widgetWithText(TextField, 'Ieškoti metalo...'),
-      'Juosta 40x4',
+      '40x4',
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Juosta 40x4'));
