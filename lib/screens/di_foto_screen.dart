@@ -14,6 +14,7 @@ import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_version_badge.dart';
+import '../widgets/blueprint_mode_picker_sheet.dart';
 import 'blueprint_1to1_screen.dart';
 import 'samata_editor_screen.dart';
 import 'settings_screen.dart';
@@ -37,6 +38,7 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
   bool _isExtracting2D = false;
   String? _errorMessage;
   bool _isMissingOrInvalidKeyError = false;
+  bool _showLocalBlueprintFallback = false;
   DiPhotoAnalysisResult? _result;
 
   @override
@@ -240,6 +242,7 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
       _isAnalyzing = true;
       _errorMessage = null;
       _isMissingOrInvalidKeyError = false;
+      _showLocalBlueprintFallback = false;
       _result = null;
     });
 
@@ -336,6 +339,38 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
     );
   }
 
+  Future<void> _openLocalOfflineBlueprint() async {
+    if (_imageBytes == null) {
+      return;
+    }
+    final width = _parsePositiveMetric(_widthController.text);
+    final height = _parsePositiveMetric(_heightController.text);
+    if (width == null || height == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Įveskite privalomus matmenis: Plotis (m) ir Aukštis (m).',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    setState(() {
+      _errorMessage = null;
+      _showLocalBlueprintFallback = false;
+    });
+    await openLocalOfflineBlueprintFlow(
+      context: context,
+      sourceImageBytes: _imageBytes!,
+      widthMeters: width,
+      heightMeters: height,
+      title: _notesController.text.trim().isNotEmpty
+          ? _notesController.text.trim()
+          : 'Kalvystės gaminys',
+    );
+  }
+
   Future<void> _createBlueprint1To1() async {
     if (_imageBytes == null || _isExtracting2D) {
       return;
@@ -355,6 +390,16 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
       return;
     }
 
+    final mode = await showBlueprintModePickerSheet(context);
+    if (mode == null || !mounted) {
+      return;
+    }
+
+    if (mode == BlueprintCreationMode.localOffline) {
+      await _openLocalOfflineBlueprint();
+      return;
+    }
+
     final settings = await SettingsService.loadAllSettings();
     if (!mounted) {
       return;
@@ -362,8 +407,9 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
     if (settings.geminiApiKey.trim().isEmpty) {
       setState(() {
         _errorMessage =
-            '1:1 Blueprint generavimui reikalingas Gemini API raktas (Nano Banana). Įveskite jį Nustatymuose.';
+            '1:1 DI Blueprint generavimui reikalingas Gemini API raktas (Nano Banana). Įveskite jį Nustatymuose arba rinkitės nemokamą vietinį Blueprint.';
         _isMissingOrInvalidKeyError = true;
+        _showLocalBlueprintFallback = true;
       });
       await _showMissingApiKeyDialog(AiAnalysisProvider.gemini);
       return;
@@ -378,6 +424,7 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
       _isExtracting2D = true;
       _errorMessage = null;
       _isMissingOrInvalidKeyError = false;
+      _showLocalBlueprintFallback = false;
     });
 
     try {
@@ -408,6 +455,9 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
       setState(() {
         _errorMessage = error.toDisplayMessage();
         _isMissingOrInvalidKeyError = error.isAuthError;
+        _showLocalBlueprintFallback = error.statusCode == 429 ||
+            error.toDisplayMessage().toLowerCase().contains('quota') ||
+            error.toDisplayMessage().toLowerCase().contains('limit');
       });
     } catch (error) {
       if (!mounted) {
@@ -781,8 +831,16 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
                           ),
                         ],
                       ),
+                      if (_showLocalBlueprintFallback && _imageBytes != null) ...[
+                        const SizedBox(height: 10),
+                        FilledButton.icon(
+                          onPressed: _openLocalOfflineBlueprint,
+                          icon: const Icon(Icons.bolt_rounded, size: 18),
+                          label: const Text('Kurti nemokamą vietinį Blueprint'),
+                        ),
+                      ],
                       if (_isMissingOrInvalidKeyError) ...[
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
                         OutlinedButton.icon(
                           onPressed: _openSettings,
                           style: OutlinedButton.styleFrom(

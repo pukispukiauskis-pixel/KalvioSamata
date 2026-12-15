@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -9,6 +10,7 @@ import '../models/estimate.dart';
 import '../models/metal_item.dart';
 import '../services/blueprint_1to1_service.dart';
 import '../services/estimate_storage.dart';
+import '../services/local_blueprint_processor.dart';
 import '../services/metals_store.dart';
 import '../services/project_media_service.dart';
 import '../theme/app_theme.dart';
@@ -19,9 +21,20 @@ class Blueprint1To1Screen extends StatefulWidget {
   const Blueprint1To1Screen({
     super.key,
     required this.result,
+    this.localBuffer,
+    this.initialSensitivity = 0.55,
+    this.backgroundHotspotsFuture,
   });
 
   final Blueprint1To1Result result;
+
+  /// Non-null when opened via "Nemokamas vietinis Blueprint (0 €)" mode,
+  /// enabling the real-time "Kontūrų ryškumas" slider.
+  final LocalBlueprintBuffer? localBuffer;
+  final double initialSensitivity;
+
+  /// Optional silent background hotspot extraction (e.g. from free analysis AI).
+  final Future<List<BlueprintHotspot>>? backgroundHotspotsFuture;
 
   @override
   State<Blueprint1To1Screen> createState() => _Blueprint1To1ScreenState();
@@ -39,6 +52,10 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
   bool _capturingForPdf = false;
   bool _isSavingPdfBlueprint = false;
 
+  late Uint8List _currentBlueprintBytes;
+  late List<BlueprintHotspot> _hotspots;
+  late double _contourSensitivity;
+
   BlueprintHotspot? _selectedHotspot;
 
   // Active finger ruler measurement (normalized 0..1 inside the 1:1 blueprint rect)
@@ -52,6 +69,39 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
   void initState() {
     super.initState();
     _metalsStore.ensureLoaded();
+    _currentBlueprintBytes = widget.result.blueprintImageBytes;
+    _hotspots = List<BlueprintHotspot>.from(widget.result.hotspots);
+    _contourSensitivity = widget.initialSensitivity.clamp(0.15, 1.0);
+
+    final bgFuture = widget.backgroundHotspotsFuture;
+    if (bgFuture != null) {
+      bgFuture.then((loaded) {
+        if (!mounted || loaded.isEmpty) {
+          return;
+        }
+        setState(() {
+          _hotspots = loaded;
+        });
+      }).catchError((_) {
+        // Silent fallback: local blueprint always works cleanly offline
+      });
+    }
+  }
+
+  void _updateContourSensitivity(double nextValue) {
+    final buffer = widget.localBuffer;
+    if (buffer == null) {
+      return;
+    }
+    final clamped = nextValue.clamp(0.15, 1.0);
+    final updatedBytes = LocalBlueprintProcessor.renderFromBuffer(
+      buffer,
+      sensitivity: clamped,
+    );
+    setState(() {
+      _contourSensitivity = clamped;
+      _currentBlueprintBytes = updatedBytes;
+    });
   }
 
   @override
@@ -116,7 +166,7 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
       final hitRadius = 26.0 / zoom;
       BlueprintHotspot? hit;
       double bestDist = hitRadius;
-      for (final hs in widget.result.hotspots) {
+      for (final hs in _hotspots) {
         final px = Offset(
           bpRect.left + hs.relX * bpRect.width,
           bpRect.top + hs.relY * bpRect.height,
@@ -448,6 +498,70 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
               ),
             ),
 
+            // Compact real-time "Kontūrų ryškumas" slider for Local Offline Blueprint mode
+            if (widget.localBuffer != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
+                child: Container(
+                  height: 38,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.tune_rounded,
+                        size: 16,
+                        color: AppColors.accent,
+                      ),
+                      const SizedBox(width: 6),
+                      const Text(
+                        'Kontūrų ryškumas',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      Expanded(
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 2.5,
+                            thumbShape: const RoundSliderThumbShape(
+                              enabledThumbRadius: 6.5,
+                            ),
+                            overlayShape: const RoundSliderOverlayShape(
+                              overlayRadius: 13.0,
+                            ),
+                            activeTrackColor: AppColors.accent,
+                            inactiveTrackColor: AppColors.border,
+                            thumbColor: AppColors.accent,
+                          ),
+                          child: Slider(
+                            value: _contourSensitivity,
+                            min: 0.15,
+                            max: 1.0,
+                            divisions: 17,
+                            onChanged: _updateContourSensitivity,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${(_contourSensitivity * 100).round()}%',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
             // Scale banner
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 2, 14, 6),
@@ -514,7 +628,8 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
                                   Positioned.fromRect(
                                     rect: bpRect,
                                     child: Image.memory(
-                                      widget.result.blueprintImageBytes,
+                                      _currentBlueprintBytes,
+                                      gaplessPlayback: true,
                                       fit: BoxFit.fill,
                                       filterQuality: FilterQuality.medium,
                                     ),
@@ -527,7 +642,7 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
                                         widthMm: widget.result.widthMm,
                                         heightMm: widget.result.heightMm,
                                         title: widget.result.title,
-                                        hotspots: widget.result.hotspots,
+                                        hotspots: _hotspots,
                                         showHotspots:
                                             _showHotspots && !_capturingForPdf,
                                         selectedHotspotId: _selectedHotspot?.id,

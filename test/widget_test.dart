@@ -25,10 +25,12 @@ import 'package:kalvio_samata/services/design_to_estimate_builder.dart';
 import 'package:kalvio_samata/services/di_foto_handoff.dart';
 import 'package:kalvio_samata/services/gemini_photo_service.dart';
 import 'package:kalvio_samata/services/image_generation_service.dart';
+import 'package:kalvio_samata/services/local_blueprint_processor.dart';
 import 'package:kalvio_samata/services/metals_store.dart';
 import 'package:kalvio_samata/services/pdf_proposal_service.dart';
 import 'package:kalvio_samata/services/project_media_service.dart';
 import 'package:kalvio_samata/services/settings_service.dart';
+import 'package:kalvio_samata/widgets/blueprint_mode_picker_sheet.dart';
 import 'package:kalvio_samata/widgets/ornament_painter.dart';
 import 'package:kalvio_samata/widgets/update_dialog.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -2096,6 +2098,110 @@ void main() {
       await tester.tap(find.text('Išvalyti prisegtus matmenis'));
       await tester.pumpAndSettle();
       expect(find.text('Išvalyti prisegtus matmenis'), findsNothing);
+    },
+  );
+
+  test(
+    'LocalBlueprintProcessor crops accurately and highlights iron contours in white on #0D2B4E blueprint blue',
+    () {
+      // Synthetic photo: bright background with bold dark iron gate frame & vertical bar
+      final photo = img.Image(width: 200, height: 100);
+      img.fill(photo, color: img.ColorRgb8(230, 235, 240));
+      // Dark vertical iron bar in center (x = 96..104)
+      for (int y = 10; y < 90; y++) {
+        for (int x = 96; x <= 104; x++) {
+          photo.setPixelRgb(x, y, 22, 24, 28);
+        }
+      }
+      final rawJpeg = Uint8List.fromList(img.encodeJpg(photo, quality: 90));
+
+      final buffer = LocalBlueprintProcessor.prepareBuffer(
+        rawJpeg,
+        cropRect: const Rect.fromLTRB(0.10, 0.10, 0.90, 0.90),
+      );
+      expect(buffer.width, closeTo(160, 2));
+      expect(buffer.height, closeTo(80, 2));
+
+      final bpBytes = LocalBlueprintProcessor.renderFromBuffer(
+        buffer,
+        sensitivity: 0.60,
+      );
+      expect(bpBytes[0], 0xFF);
+      expect(bpBytes[1], 0xD8);
+
+      final decodedBp = img.decodeImage(bpBytes)!;
+      // Plain background pixel (far left) must be deep blueprint blue (~13, 43, 78)
+      final bgPixel = decodedBp.getPixel(12, 40);
+      expect(bgPixel.b.toInt(), greaterThan(bgPixel.r.toInt() + 40));
+      expect(bgPixel.r.toInt(), lessThan(40));
+
+      // Edge pixel on the iron bar boundary must be bright white/cyan contour!
+      final edgePixel = decodedBp.getPixel(buffer.width ~/ 2 - 4, 40);
+      expect(edgePixel.b.toInt(), greaterThan(160));
+      expect(edgePixel.g.toInt(), greaterThan(140));
+    },
+  );
+
+  testWidgets(
+    'Blueprint mode picker opens free local offline Crop -> 1:1 Blueprint with live contour slider',
+    (WidgetTester tester) async {
+      final sampleImg = img.Image(width: 120, height: 80);
+      img.fill(sampleImg, color: img.ColorRgb8(210, 220, 230));
+      for (int y = 10; y < 70; y++) {
+        sampleImg.setPixelRgb(60, y, 20, 20, 20);
+      }
+      final sampleJpeg = Uint8List.fromList(img.encodeJpg(sampleImg));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: FilledButton(
+                  onPressed: () async {
+                    final mode = await showBlueprintModePickerSheet(context);
+                    if (mode == BlueprintCreationMode.localOffline &&
+                        context.mounted) {
+                      await openLocalOfflineBlueprintFlow(
+                        context: context,
+                        sourceImageBytes: sampleJpeg,
+                        widthMeters: 4.0,
+                        heightMeters: 1.5,
+                        title: 'Dvivėriai vartai',
+                      );
+                    }
+                  },
+                  child: const Text('Sukurti 1:1 Blueprint brėžinį'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      // 1. Open mode picker sheet
+      await tester.tap(find.text('Sukurti 1:1 Blueprint brėžinį'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('DI Blueprint (Gemini Nano Banana)'), findsOneWidget);
+      expect(find.text('Nemokamas vietinis Blueprint (0 €)'), findsOneWidget);
+
+      // 2. Choose free local offline mode -> opens Crop screen
+      await tester.tap(find.text('Nemokamas vietinis Blueprint (0 €)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Apkirpti iki vartų rėmo'), findsOneWidget);
+      expect(find.text('Visas kadras'), findsOneWidget);
+
+      // 3. Confirm crop -> opens 1:1 Blueprint screen with live "Kontūrų ryškumas" slider
+      await tester.tap(find.text('Kurti Blueprint (0 €)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1:1 Blueprint brėžinys'), findsOneWidget);
+      expect(find.text('Kontūrų ryškumas'), findsOneWidget);
+      expect(find.text('55%'), findsOneWidget);
+      expect(find.text('Liniuotė'), findsOneWidget);
+      expect(find.text('Išsaugoti brėžinį PDF pasiūlymui'), findsOneWidget);
     },
   );
 

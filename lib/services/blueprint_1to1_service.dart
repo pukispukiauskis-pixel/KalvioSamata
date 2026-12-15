@@ -426,6 +426,33 @@ Taisyklės:
     }
   }
 
+  /// Non-throwing public helper for extracting interactive hotspots in the background
+  /// (used by the free Local Offline Blueprint mode when an analysis AI key is configured).
+  static Future<List<BlueprintHotspot>> extractHotspotsInBackground({
+    required AiSettings settings,
+    required Uint8List sourceJpeg,
+    required double widthMeters,
+    required double heightMeters,
+    required MetalsStore store,
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      return await _extractHotspotsSafely(
+        client: httpClient,
+        settings: settings,
+        sourceJpeg: sourceJpeg,
+        widthMeters: widthMeters,
+        heightMeters: heightMeters,
+        store: store,
+      );
+    } finally {
+      if (client == null) {
+        httpClient.close();
+      }
+    }
+  }
+
   static Future<List<BlueprintHotspot>> _extractHotspotsSafely({
     required http.Client client,
     required AiSettings settings,

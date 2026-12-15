@@ -13,6 +13,7 @@ import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_version_badge.dart';
+import '../widgets/blueprint_mode_picker_sheet.dart';
 import 'blueprint_1to1_screen.dart';
 import 'settings_screen.dart';
 
@@ -43,6 +44,7 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
   bool _isSharing = false;
   String? _errorMessage;
   bool _isAuthError = false;
+  bool _showLocalBlueprintFallback = false;
   GeneratedDesignImage? _generatedImage;
 
   @override
@@ -284,6 +286,7 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
       _isGenerating = true;
       _errorMessage = null;
       _isAuthError = false;
+      _showLocalBlueprintFallback = false;
     });
 
     try {
@@ -429,9 +432,43 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
     );
   }
 
+  Future<void> _openLocalOfflineBlueprint() async {
+    final generated = _generatedImage;
+    if (generated == null) {
+      return;
+    }
+    final width = _parsePositiveMetric(_widthController.text) ??
+        _productType.defaultWidthMeters;
+    final height = _parsePositiveMetric(_heightController.text) ??
+        _productType.defaultHeightMeters;
+
+    setState(() {
+      _errorMessage = null;
+      _showLocalBlueprintFallback = false;
+    });
+
+    await openLocalOfflineBlueprintFlow(
+      context: context,
+      sourceImageBytes: generated.jpegBytes,
+      widthMeters: width,
+      heightMeters: height,
+      title: _productType.label,
+    );
+  }
+
   Future<void> _createBlueprint1To1() async {
     final generated = _generatedImage;
     if (generated == null || _isExtracting2D) {
+      return;
+    }
+
+    final mode = await showBlueprintModePickerSheet(context);
+    if (mode == null || !mounted) {
+      return;
+    }
+
+    if (mode == BlueprintCreationMode.localOffline) {
+      await _openLocalOfflineBlueprint();
       return;
     }
 
@@ -443,8 +480,9 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
     if (settings.geminiApiKey.trim().isEmpty) {
       setState(() {
         _errorMessage =
-            '1:1 Blueprint generavimui reikalingas Gemini API raktas (Nano Banana). Įveskite jį Nustatymuose.';
+            '1:1 DI Blueprint generavimui reikalingas Gemini API raktas (Nano Banana). Įveskite jį Nustatymuose arba rinkitės nemokamą vietinį Blueprint.';
         _isAuthError = true;
+        _showLocalBlueprintFallback = true;
       });
       await _showMissingKeyDialog(ImageGenProvider.geminiNanoBanana);
       return;
@@ -464,6 +502,7 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
       _isExtracting2D = true;
       _errorMessage = null;
       _isAuthError = false;
+      _showLocalBlueprintFallback = false;
     });
 
     try {
@@ -492,6 +531,9 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
       setState(() {
         _errorMessage = error.toDisplayMessage();
         _isAuthError = error.isAuthError;
+        _showLocalBlueprintFallback = error.statusCode == 429 ||
+            error.toDisplayMessage().toLowerCase().contains('quota') ||
+            error.toDisplayMessage().toLowerCase().contains('limit');
       });
     } catch (error) {
       if (!mounted) {
@@ -929,6 +971,15 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
                           ),
                         ],
                       ),
+                      if (_showLocalBlueprintFallback &&
+                          _generatedImage != null) ...[
+                        const SizedBox(height: 10),
+                        FilledButton.icon(
+                          onPressed: _openLocalOfflineBlueprint,
+                          icon: const Icon(Icons.bolt_rounded, size: 18),
+                          label: const Text('Kurti nemokamą vietinį Blueprint'),
+                        ),
+                      ],
                       if (_isAuthError) ...[
                         const SizedBox(height: 10),
                         Align(
