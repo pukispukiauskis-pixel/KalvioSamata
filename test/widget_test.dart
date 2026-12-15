@@ -1313,7 +1313,15 @@ void main() {
 
       expect(find.text('Dirbtuvė'), findsOneWidget);
       expect(find.text('Blueprint'), findsOneWidget);
+
+      // Scroll horizontal tool bar slightly to reveal "+ Kalkė iš galerijos"
+      await tester.dragFrom(const Offset(700, 121), const Offset(-260, 0));
+      await tester.pumpAndSettle();
       expect(find.text('+ Kalkė iš galerijos'), findsOneWidget);
+
+      // Scroll back to reveal Dirbtuvė / Blueprint pill
+      await tester.dragFrom(const Offset(120, 121), const Offset(260, 0));
+      await tester.pumpAndSettle();
 
       // Toggle to Blueprint mode and back to Dirbtuvė
       await tester.tap(find.text('Blueprint'));
