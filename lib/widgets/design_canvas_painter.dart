@@ -1,10 +1,12 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import '../models/design_config.dart';
 import '../models/ornament.dart';
 import '../models/placed_metal.dart';
+import '../services/design_2d_handoff.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import 'ornament_painter.dart';
@@ -84,7 +86,17 @@ class DesignCanvasPainter extends CustomPainter {
     this.isDraggingArch = false,
     this.isDraggingUnderArchStrip = false,
     this.isSnappedAxis = false,
+    this.viewMode = DesignCanvasViewMode.workshop,
+    this.tracingImage,
+    this.showTracingImage = true,
+    this.tracingOpacity = 0.42,
+    this.stampDate,
   });
+
+  static const Color blueprintBackground = Color(0xFF0D2B4E);
+  static const Color workshopBackground = Color(0xFF0E131A);
+  static const Color _blueprintCyan = Color(0xFF7DD3FC);
+  static const Color _blueprintWhite = Color(0xFFF0F9FF);
 
   final DesignConfig config;
   final DesignSummary summary;
@@ -98,6 +110,13 @@ class DesignCanvasPainter extends CustomPainter {
   final bool isDraggingArch;
   final bool isDraggingUnderArchStrip;
   final bool isSnappedAxis;
+  final DesignCanvasViewMode viewMode;
+  final ui.Image? tracingImage;
+  final bool showTracingImage;
+  final double tracingOpacity;
+  final DateTime? stampDate;
+
+  bool get _isBlueprint => viewMode == DesignCanvasViewMode.blueprint;
 
   static const double _minorGridPx = 22.0;
   static const int _majorGridStep = 5;
@@ -109,9 +128,18 @@ class DesignCanvasPainter extends CustomPainter {
       return;
     }
 
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = _isBlueprint ? blueprintBackground : workshopBackground,
+    );
+
     _drawGrid(canvas, size);
 
     final transform = DesignCanvasTransform.fromSize(size, config);
+
+    if (tracingImage != null && showTracingImage) {
+      _drawTracingOverlay(canvas, transform, tracingImage!);
+    }
 
     if (!config.template.isBlankSheet) {
       _drawSilhouetteFill(canvas, transform);
@@ -142,20 +170,25 @@ class DesignCanvasPainter extends CustomPainter {
         }
       }
     }
+
+    if (_isBlueprint) {
+      _drawBlueprintTitleStamp(canvas, size);
+    }
   }
 
   void _drawGrid(Canvas canvas, Size size) {
+    final double minorStep = _isBlueprint ? 11.0 : _minorGridPx;
     final minorPaint = Paint()
-      ..color = AppColors.gridMinor
-      ..strokeWidth = 1.0;
+      ..color = _isBlueprint ? const Color(0xFF153B66) : AppColors.gridMinor
+      ..strokeWidth = _isBlueprint ? 0.7 : 1.0;
 
     final majorPaint = Paint()
-      ..color = AppColors.gridMajor
-      ..strokeWidth = 1.1;
+      ..color = _isBlueprint ? const Color(0xFF215287) : AppColors.gridMajor
+      ..strokeWidth = _isBlueprint ? 1.15 : 1.1;
 
-    final cols = (size.width / _minorGridPx).ceil();
+    final cols = (size.width / minorStep).ceil();
     for (int i = 0; i <= cols; i++) {
-      final x = i * _minorGridPx;
+      final x = i * minorStep;
       canvas.drawLine(
         Offset(x, 0),
         Offset(x, size.height),
@@ -163,15 +196,85 @@ class DesignCanvasPainter extends CustomPainter {
       );
     }
 
-    final rows = (size.height / _minorGridPx).ceil();
+    final rows = (size.height / minorStep).ceil();
     for (int j = 0; j <= rows; j++) {
-      final y = j * _minorGridPx;
+      final y = j * minorStep;
       canvas.drawLine(
         Offset(0, y),
         Offset(size.width, y),
         j % _majorGridStep == 0 ? majorPaint : minorPaint,
       );
     }
+
+    if (_isBlueprint) {
+      // Crisp double engineering border frame around the blueprint sheet
+      final outerRect = Rect.fromLTWH(5, 5, size.width - 10, size.height - 10);
+      final innerRect = Rect.fromLTWH(9, 9, size.width - 18, size.height - 18);
+      canvas.drawRect(
+        outerRect,
+        Paint()
+          ..color = const Color(0x997DD3FC)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.2,
+      );
+      canvas.drawRect(
+        innerRect,
+        Paint()
+          ..color = const Color(0x4D7DD3FC)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 0.8,
+      );
+    }
+  }
+
+  void _drawTracingOverlay(
+    Canvas canvas,
+    DesignCanvasTransform transform,
+    ui.Image image,
+  ) {
+    // Compute exact product bounding box in world coordinates so the tracing photo
+    // aligns directly behind the frame, arch, bars, and ornaments.
+    double peakH = config.heightMeters;
+    if (!config.template.isBlankSheet) {
+      for (int i = 0; i <= 24; i++) {
+        final x = config.widthMeters * (i / 24.0);
+        peakH = math.max(peakH, config.topHeightAt(x));
+      }
+    }
+
+    final topLeft = transform.toCanvas(0.0, peakH);
+    final bottomRight = transform.toCanvas(config.widthMeters, 0.0);
+    final dstRect = Rect.fromLTRB(
+      topLeft.dx,
+      topLeft.dy,
+      bottomRight.dx,
+      bottomRight.dy,
+    );
+    final srcRect = Rect.fromLTWH(
+      0,
+      0,
+      image.width.toDouble(),
+      image.height.toDouble(),
+    );
+
+    final alpha = tracingOpacity.clamp(0.10, 0.80);
+    canvas.drawImageRect(
+      image,
+      srcRect,
+      dstRect,
+      Paint()
+        ..color = Color.fromRGBO(255, 255, 255, alpha)
+        ..filterQuality = FilterQuality.medium,
+    );
+
+    // Subtle dashed frame showing exact photo bounds in Dirbtuvė mode
+    canvas.drawRect(
+      dstRect,
+      Paint()
+        ..color = const Color(0x40F59E0B)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0,
+    );
   }
 
   void _drawUnderArchStrip(Canvas canvas, DesignCanvasTransform transform) {
@@ -232,7 +335,9 @@ class DesignCanvasPainter extends CustomPainter {
       canvas.drawPath(
         path,
         Paint()
-          ..color = isSelected ? AppColors.accent : const Color(0xFFCBD5E1)
+          ..color = isSelected
+              ? AppColors.accent
+              : (_isBlueprint ? _blueprintCyan : const Color(0xFFCBD5E1))
           ..style = PaintingStyle.stroke
           ..strokeWidth = stripStroke
           ..strokeCap = StrokeCap.butt,
@@ -240,8 +345,9 @@ class DesignCanvasPainter extends CustomPainter {
       canvas.drawPath(
         path,
         Paint()
-          ..color =
-              isSelected ? const Color(0xFFFFF3C4) : const Color(0xFFF8FAFC)
+          ..color = isSelected
+              ? const Color(0xFFFFF3C4)
+              : (_isBlueprint ? _blueprintWhite : const Color(0xFFF8FAFC))
           ..style = PaintingStyle.stroke
           ..strokeWidth = math.max(1.0, stripStroke * 0.30)
           ..strokeCap = StrokeCap.butt,
@@ -262,10 +368,12 @@ class DesignCanvasPainter extends CustomPainter {
           ..color = const Color(0xFF38BDF8)
           ..strokeWidth = 1.6,
       );
-      final gapCm = (config.effectiveUnderArchOffsetMeters * 100).round();
+      final gapLabel = _isBlueprint
+          ? '↕ ${(config.effectiveUnderArchOffsetMeters * 1000).round()} mm'
+          : '↕ ${(config.effectiveUnderArchOffsetMeters * 100).round()} cm';
       _drawLabel(
         canvas,
-        '↕ $gapCm cm',
+        gapLabel,
         Offset(stripPt.dx, stripPt.dy + 16),
         accentColor: const Color(0xFF38BDF8),
       );
@@ -333,7 +441,9 @@ class DesignCanvasPainter extends CustomPainter {
       canvas.drawPath(
         barPath,
         Paint()
-          ..color = isSelected ? AppColors.accent : const Color(0xFF94A3B8)
+          ..color = isSelected
+              ? AppColors.accent
+              : (_isBlueprint ? _blueprintCyan : const Color(0xFF94A3B8))
           ..style = PaintingStyle.stroke
           ..strokeWidth = strokeW
           ..strokeCap = StrokeCap.butt,
@@ -342,8 +452,9 @@ class DesignCanvasPainter extends CustomPainter {
       canvas.drawPath(
         barPath,
         Paint()
-          ..color =
-              isSelected ? const Color(0xFFFFF3C4) : const Color(0xFFE2E8F0)
+          ..color = isSelected
+              ? const Color(0xFFFFF3C4)
+              : (_isBlueprint ? _blueprintWhite : const Color(0xFFE2E8F0))
           ..style = PaintingStyle.stroke
           ..strokeWidth = math.max(1.2, strokeW * 0.34)
           ..strokeCap = StrokeCap.butt,
@@ -401,9 +512,12 @@ class DesignCanvasPainter extends CustomPainter {
             : (isSnappedAxis
                 ? ((p1.dy - p2.dy).abs() < 1.5 ? ' · 0°' : ' · 90°')
                 : '');
+        final lenText = _isBlueprint
+            ? '${(metal.lengthMeters * 1000).round()} mm$suffix'
+            : '${formatDecimal(metal.lengthMeters)} m$suffix';
         _drawLabel(
           canvas,
-          '${formatDecimal(metal.lengthMeters)} m$suffix',
+          lenText,
           labelCenter,
         );
       }
@@ -411,8 +525,13 @@ class DesignCanvasPainter extends CustomPainter {
   }
 
   void _drawSilhouetteFill(Canvas canvas, DesignCanvasTransform transform) {
+    if (tracingImage != null && showTracingImage) {
+      // Keep the tracing background clear and unobstructed when active
+      return;
+    }
     final fillPaint = Paint()
-      ..color = const Color(0x14CBD5E1)
+      ..color =
+          _isBlueprint ? const Color(0x1438BDF8) : const Color(0x14CBD5E1)
       ..style = PaintingStyle.fill;
 
     if (config.template.hasTwoLeaves) {
@@ -494,7 +613,7 @@ class DesignCanvasPainter extends CustomPainter {
   void _drawVerticalBars(Canvas canvas, DesignCanvasTransform transform) {
     final barStroke = (0.014 * transform.scale).clamp(1.4, 3.4);
     final normalPaint = Paint()
-      ..color = const Color(0xFFD1D9E6)
+      ..color = _isBlueprint ? const Color(0xFFBAE6FD) : const Color(0xFFD1D9E6)
       ..strokeWidth = barStroke
       ..strokeCap = StrokeCap.butt;
 
@@ -531,14 +650,17 @@ class DesignCanvasPainter extends CustomPainter {
         selectedTemplatePart == SelectedTemplatePart.cantileverRail;
 
     final outerFramePaint = Paint()
-      ..color = frameSelected ? AppColors.accent : const Color(0xFF94A3B8)
+      ..color = frameSelected
+          ? AppColors.accent
+          : (_isBlueprint ? _blueprintCyan : const Color(0xFF94A3B8))
       ..style = PaintingStyle.stroke
       ..strokeWidth = frameSelected ? frameStroke + 1.0 : frameStroke
       ..strokeJoin = StrokeJoin.miter;
 
     final innerHighlightPaint = Paint()
-      ..color =
-          frameSelected ? const Color(0xFFFFF3C4) : const Color(0xFFE2E8F0)
+      ..color = frameSelected
+          ? const Color(0xFFFFF3C4)
+          : (_isBlueprint ? _blueprintWhite : const Color(0xFFE2E8F0))
       ..style = PaintingStyle.stroke
       ..strokeWidth = math.max(1.0, frameStroke * 0.34)
       ..strokeJoin = StrokeJoin.miter;
@@ -656,7 +778,7 @@ class DesignCanvasPainter extends CustomPainter {
     final bottom = transform.toCanvas(cx, -0.06);
 
     final dashPaint = Paint()
-      ..color = AppColors.accent
+      ..color = _isBlueprint ? _blueprintCyan : AppColors.accent
       ..strokeWidth = 1.4;
 
     const double dashLen = 6.0;
@@ -693,7 +815,9 @@ class DesignCanvasPainter extends CustomPainter {
       );
 
       final paint = Paint()
-        ..color = isSelected ? AppColors.accent : const Color(0xFFF1F5F9)
+        ..color = isSelected
+            ? AppColors.accent
+            : (_isBlueprint ? _blueprintWhite : const Color(0xFFF1F5F9))
         ..style = PaintingStyle.stroke
         ..strokeWidth = metalStroke
         ..strokeCap = StrokeCap.round
@@ -887,13 +1011,23 @@ class DesignCanvasPainter extends CustomPainter {
   }
 
   void _drawDimensions(Canvas canvas, DesignCanvasTransform transform) {
+    final dimColor = _isBlueprint ? _blueprintWhite : AppColors.accent;
     final dimLinePaint = Paint()
-      ..color = AppColors.accent
+      ..color = _isBlueprint ? _blueprintCyan : AppColors.accent
       ..strokeWidth = 1.2;
 
     final extLinePaint = Paint()
-      ..color = const Color(0x80F59E0B)
+      ..color = _isBlueprint
+          ? const Color(0x887DD3FC)
+          : const Color(0x80F59E0B)
       ..strokeWidth = 0.9;
+
+    String fmtDim(double meters) {
+      if (_isBlueprint) {
+        return '${(meters * 1000).round()} mm';
+      }
+      return '${formatDecimal(meters)} m';
+    }
 
     final leftBottom = transform.toCanvas(0.0, 0.0);
     final openRightBottom = transform.toCanvas(config.widthMeters, 0.0);
@@ -936,13 +1070,15 @@ class DesignCanvasPainter extends CustomPainter {
 
       _drawLabel(
         canvas,
-        '${formatDecimal(config.widthMeters)} m',
+        fmtDim(config.widthMeters),
         Offset((leftBottom.dx + openRightBottom.dx) / 2.0, dimY + 13),
+        accentColor: dimColor,
       );
       _drawLabel(
         canvas,
-        '+${formatDecimal(config.tailLengthMeters)} m',
+        '+${fmtDim(config.tailLengthMeters)}',
         Offset((openRightBottom.dx + tailEndBottom.dx) / 2.0, dimY + 13),
+        accentColor: dimColor,
       );
     } else {
       canvas.drawLine(
@@ -962,13 +1098,25 @@ class DesignCanvasPainter extends CustomPainter {
         dimLinePaint,
       );
 
-      final widthLabel = config.template.hasTwoLeaves
-          ? '${formatDecimal(config.widthMeters)} m (${formatDecimal(config.widthMeters / 2)} + ${formatDecimal(config.widthMeters / 2)})'
-          : '${formatDecimal(config.widthMeters)} m';
+      final String widthLabel;
+      if (config.template.hasTwoLeaves) {
+        if (_isBlueprint) {
+          final totalMm = (config.widthMeters * 1000).round();
+          final halfMm = (config.widthMeters * 500).round();
+          widthLabel = '$totalMm mm ($halfMm + $halfMm)';
+        } else {
+          widthLabel =
+              '${formatDecimal(config.widthMeters)} m (${formatDecimal(config.widthMeters / 2)} + ${formatDecimal(config.widthMeters / 2)})';
+        }
+      } else {
+        widthLabel = fmtDim(config.widthMeters);
+      }
+
       _drawLabel(
         canvas,
         widthLabel,
         Offset((leftBottom.dx + openRightBottom.dx) / 2.0, dimY + 13),
+        accentColor: dimColor,
       );
     }
 
@@ -995,8 +1143,90 @@ class DesignCanvasPainter extends CustomPainter {
 
     _drawRotatedLabel(
       canvas,
-      '${formatDecimal(leftHeight)} m',
+      fmtDim(leftHeight),
       Offset(dimX - 14, (leftBottom.dy + leftTop.dy) / 2.0),
+      accentColor: dimColor,
+    );
+  }
+
+  void _drawBlueprintTitleStamp(Canvas canvas, Size size) {
+    final now = stampDate ?? DateTime.now();
+    final dateText =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+    final wMm = (config.widthMeters * 1000).round();
+    final hMm = (config.heightMeters * 1000).round();
+
+    const double stampW = 164.0;
+    const double stampH = 48.0;
+    if (size.width < stampW + 30 || size.height < stampH + 30) {
+      return;
+    }
+
+    final rect = Rect.fromLTWH(
+      size.width - stampW - 12,
+      size.height - stampH - 12,
+      stampW,
+      stampH,
+    );
+
+    canvas.drawRect(rect, Paint()..color = const Color(0xE60A223E));
+    final borderPaint = Paint()
+      ..color = const Color(0xCC7DD3FC)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1;
+    canvas.drawRect(rect, borderPaint);
+
+    // Internal horizontal divider inside engineering stamp
+    canvas.drawLine(
+      Offset(rect.left, rect.top + 17),
+      Offset(rect.right, rect.top + 17),
+      borderPaint,
+    );
+
+    void paintStampText(
+      String text,
+      Offset pos, {
+      double fontSize = 9.0,
+      FontWeight weight = FontWeight.w700,
+      Color color = _blueprintWhite,
+    }) {
+      final tp = TextPainter(
+        text: TextSpan(
+          text: text,
+          style: TextStyle(
+            color: color,
+            fontSize: fontSize,
+            fontWeight: weight,
+            letterSpacing: 0.3,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+        maxLines: 1,
+        ellipsis: '…',
+      )..layout(maxWidth: stampW - 12);
+      tp.paint(canvas, pos);
+    }
+
+    paintStampText(
+      config.template.estimateBaseTitle.toUpperCase(),
+      Offset(rect.left + 6, rect.top + 3),
+      fontSize: 8.8,
+      weight: FontWeight.w800,
+      color: _blueprintCyan,
+    );
+    paintStampText(
+      '$wMm × $hMm mm',
+      Offset(rect.left + 6, rect.top + 20),
+      fontSize: 9.5,
+      weight: FontWeight.w800,
+      color: _blueprintWhite,
+    );
+    paintStampText(
+      'KALVIO SĄMATA · $dateText',
+      Offset(rect.left + 6, rect.top + 33),
+      fontSize: 8.0,
+      weight: FontWeight.w600,
+      color: const Color(0xB3BAE6FD),
     );
   }
 
@@ -1065,7 +1295,9 @@ class DesignCanvasPainter extends CustomPainter {
     );
     canvas.drawRRect(
       RRect.fromRectAndRadius(rect, const Radius.circular(5)),
-      Paint()..color = const Color(0xD90E131A),
+      Paint()
+        ..color =
+            _isBlueprint ? const Color(0xE60A223E) : const Color(0xD90E131A),
     );
     painter.paint(
       canvas,
@@ -1073,12 +1305,17 @@ class DesignCanvasPainter extends CustomPainter {
     );
   }
 
-  void _drawRotatedLabel(Canvas canvas, String text, Offset center) {
+  void _drawRotatedLabel(
+    Canvas canvas,
+    String text,
+    Offset center, {
+    Color accentColor = AppColors.accent,
+  }) {
     final painter = TextPainter(
       text: TextSpan(
         text: text,
-        style: const TextStyle(
-          color: AppColors.accent,
+        style: TextStyle(
+          color: accentColor,
           fontSize: 11.0,
           fontWeight: FontWeight.w700,
         ),
@@ -1096,7 +1333,9 @@ class DesignCanvasPainter extends CustomPainter {
     );
     canvas.drawRRect(
       RRect.fromRectAndRadius(rect, const Radius.circular(5)),
-      Paint()..color = const Color(0xD90E131A),
+      Paint()
+        ..color =
+            _isBlueprint ? const Color(0xE60A223E) : const Color(0xD90E131A),
     );
     painter.paint(
       canvas,

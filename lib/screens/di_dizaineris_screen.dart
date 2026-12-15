@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../services/design_2d_extractor_service.dart';
+import '../services/design_2d_handoff.dart';
 import '../services/di_foto_handoff.dart';
 import '../services/image_generation_service.dart';
 import '../services/settings_service.dart';
@@ -34,6 +36,7 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
   String? _yardPhotoName;
 
   bool _isGenerating = false;
+  bool _isExtracting2D = false;
   bool _isSaving = false;
   bool _isSharing = false;
   String? _errorMessage;
@@ -418,6 +421,130 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
         notes: notes,
       ),
     );
+  }
+
+  Future<void> _transferTo2DBlueprint() async {
+    final generated = _generatedImage;
+    if (generated == null || _isExtracting2D) {
+      return;
+    }
+
+    final settings = await SettingsService.loadAllSettings();
+    if (!mounted) {
+      return;
+    }
+
+    if (settings.activeAnalysisApiKey.isEmpty) {
+      setState(() {
+        _errorMessage =
+            '${settings.analysisProvider.label}: neįvestas analizės API raktas 2D brėžinio išskaidymui. Įveskite jį Nustatymuose.';
+        _isAuthError = true;
+      });
+      final open = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          backgroundColor: AppColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: const BorderSide(color: AppColors.border),
+          ),
+          title: Row(
+            children: [
+              const Icon(Icons.key_rounded, color: AppColors.accent),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Reikalingas ${settings.analysisProvider.label} API raktas',
+                ),
+              ),
+            ],
+          ),
+          content: Text(
+            'Kad DI galėtų išskaidyti nuotrauką į redaguojamą 2D brėžinį, įveskite aktyvaus analizės tiekėjo (${settings.analysisProvider.label}) API raktą Nustatymuose.',
+            style: const TextStyle(
+              fontSize: 14,
+              height: 1.45,
+              color: AppColors.textSecondary,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Vėliau'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.of(context).pop(true),
+              icon: const Icon(Icons.settings_outlined, size: 18),
+              label: const Text('Atidaryti nustatymus'),
+            ),
+          ],
+        ),
+      );
+      if (open == true && mounted) {
+        await _openSettings();
+      }
+      return;
+    }
+
+    final width = _parsePositiveMetric(_widthController.text) ??
+        _productType.defaultWidthMeters;
+    final height = _parsePositiveMetric(_heightController.text) ??
+        _productType.defaultHeightMeters;
+
+    setState(() {
+      _isExtracting2D = true;
+      _errorMessage = null;
+      _isAuthError = false;
+    });
+
+    try {
+      final extracted = await Design2DExtractorService.extractLayoutFromImage(
+        settings: settings,
+        imageBytes: generated.jpegBytes,
+        hintProductType: _productType,
+        widthMeters: width,
+        heightMeters: height,
+      );
+
+      if (!mounted) {
+        return;
+      }
+
+      final tracingJpeg =
+          ImageGenerationService.prepareYardPhotoJpeg(generated.jpegBytes);
+      Design2DHandoff.sendToDizainas(
+        Design2DTransferPayload(
+          config: extracted.config,
+          ornaments: extracted.ornaments,
+          tracingImageBytes: tracingJpeg,
+          viewMode: DesignCanvasViewMode.workshop,
+          tracingOpacity: 0.42,
+          sourceLabel: _productType.label,
+        ),
+      );
+    } on Design2DExtractionException catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _errorMessage = error.toDisplayMessage();
+        _isAuthError = error.isAuthError;
+      });
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _errorMessage =
+            '${settings.analysisProvider.label}: nepavyko perkelti į 2D brėžinį – $error';
+      });
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isExtracting2D = false;
+        });
+      }
+    }
   }
 
   void _openFullScreenZoom(Uint8List jpegBytes) {
@@ -1035,10 +1162,69 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
                               ],
                             ),
                             const SizedBox(height: 10),
-                            FilledButton.icon(
-                              onPressed: _sendToDiFoto,
+                            if (_isExtracting2D)
+                              Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surfaceElevated,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: AppColors.accentSoft),
+                                ),
+                                child: const Row(
+                                  children: [
+                                    SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2.3,
+                                        color: AppColors.accent,
+                                      ),
+                                    ),
+                                    SizedBox(width: 12),
+                                    Expanded(
+                                      child: Text(
+                                        'DI sudėlioja 2D brėžinio detales...',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            else
+                              FilledButton.icon(
+                                onPressed: _transferTo2DBlueprint,
+                                icon: const Icon(
+                                  Icons.architecture_rounded,
+                                  size: 19,
+                                ),
+                                label: const Text('Perkelti į 2D brėžinį'),
+                              ),
+                            const SizedBox(height: 10),
+                            OutlinedButton.icon(
+                              onPressed: _isExtracting2D ? null : _sendToDiFoto,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.accent,
+                                side: const BorderSide(color: AppColors.accent),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 14,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
                               icon: const Icon(Icons.calculate_rounded, size: 19),
-                              label: const Text('Skaičiuoti kainą (DI Foto)'),
+                              label: const Text(
+                                'Skaičiuoti kainą (DI Foto)',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
                             ),
                           ],
                         ),

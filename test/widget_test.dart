@@ -14,6 +14,8 @@ import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/models/ornament.dart';
 import 'package:kalvio_samata/models/placed_metal.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
+import 'package:kalvio_samata/services/design_2d_extractor_service.dart';
+import 'package:kalvio_samata/services/design_2d_handoff.dart';
 import 'package:kalvio_samata/services/design_to_estimate_builder.dart';
 import 'package:kalvio_samata/services/di_foto_handoff.dart';
 import 'package:kalvio_samata/services/gemini_photo_service.dart';
@@ -39,6 +41,7 @@ void main() {
     SettingsService.settingsNotifier.value = const AiSettings();
     SettingsService.hasApiKeyNotifier.value = false;
     DiFotoHandoff.pendingPayload.value = null;
+    Design2DHandoff.pendingPayload.value = null;
     MetalsStore.instance.resetForTest();
   });
 
@@ -1185,6 +1188,195 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Generatorius: FLUX (fal.ai)'), findsOneWidget);
   });
+
+  test(
+    'Design2DExtractorService parses strict JSON (arch, under-arch strip, all 8 ornaments) and calls active analysis provider',
+    () async {
+      final rawJson = jsonEncode({
+        'sablonas': 'dviveriai',
+        'plotis_m': 4.0,
+        'aukstis_m': 1.8,
+        'arkos_aukstis_cm': 28,
+        'strypu_tarpas_cm': 12,
+        'juosta_po_arka': true,
+        'juostos_atstumas_cm': 18,
+        'ornamentai': [
+          {'tipas': 'C', 'x': 0.25, 'y': 0.5, 'mastelis': 1.0, 'pasukimas_laipsniais': 0},
+          {'tipas': 'S', 'x': 0.75, 'y': 0.5, 'mastelis': 1.1, 'pasukimas_laipsniais': 15},
+          {'tipas': 'dvigubas_S', 'x': 0.5, 'y': 0.85, 'mastelis': 1.0, 'pasukimas_laipsniais': 0},
+          {'tipas': 'ziedas', 'x': 0.2, 'y': 0.88, 'mastelis': 0.9, 'pasukimas_laipsniais': 0},
+          {'tipas': 'rozete', 'x': 0.5, 'y': 0.5, 'mastelis': 1.2, 'pasukimas_laipsniais': 0},
+          {'tipas': 'ietigalis', 'x': 0.1, 'y': 0.96, 'mastelis': 1.0, 'pasukimas_laipsniais': 0},
+          {'tipas': 'krepselis', 'x': 0.3, 'y': 0.45, 'mastelis': 1.0, 'pasukimas_laipsniais': 0},
+          {'tipas': 'lapelis', 'x': 0.8, 'y': 0.6, 'mastelis': 0.8, 'pasukimas_laipsniais': -30},
+        ],
+      });
+
+      final parsed = Design2DExtractorService.parseLayoutJson(
+        rawJson,
+        fallbackWidthMeters: 4.0,
+        fallbackHeightMeters: 1.8,
+      );
+
+      expect(parsed.config.template, DesignTemplate.doubleGate);
+      expect(parsed.config.widthMeters, closeTo(4.0, 0.01));
+      expect(parsed.config.heightMeters, closeTo(1.8, 0.01));
+      expect(parsed.config.topShape, TopShape.arch);
+      expect(parsed.config.archOffsetMeters, closeTo(0.28, 0.01));
+      expect(parsed.config.barSpacingCm, closeTo(12.0, 0.1));
+      expect(parsed.config.hasUnderArchStrip, isTrue);
+      expect(parsed.config.underArchOffsetMeters, closeTo(0.18, 0.01));
+      expect(parsed.ornaments.length, 8);
+      expect(
+        parsed.ornaments.map((o) => o.type).toSet(),
+        OrnamentType.values.toSet(),
+      );
+
+      // Concave test (negative arch height)
+      final concave = Design2DExtractorService.parseLayoutJson(
+        jsonEncode({
+          'sablonas': 'tvora',
+          'plotis_m': 2.5,
+          'aukstis_m': 1.5,
+          'arkos_aukstis_cm': -20,
+          'strypu_tarpas_cm': 14,
+          'juosta_po_arka': false,
+          'juostos_atstumas_cm': 18,
+          'ornamentai': [],
+        }),
+        fallbackWidthMeters: 2.5,
+        fallbackHeightMeters: 1.5,
+      );
+      expect(concave.config.template, DesignTemplate.fenceSegment);
+      expect(concave.config.topShape, TopShape.concave);
+      expect(concave.config.archOffsetMeters, closeTo(0.20, 0.01));
+
+      // HTTP call test via Gemini analysis provider
+      final tinyImg = img.Image(width: 64, height: 48);
+      img.fill(tinyImg, color: img.ColorRgb8(30, 30, 30));
+      final tinyJpeg = Uint8List.fromList(img.encodeJpg(tinyImg, quality: 80));
+
+      final geminiMock = MockClient((request) async {
+        expect(
+          request.url.toString(),
+          contains('generativelanguage.googleapis.com'),
+        );
+        return http.Response(
+          jsonEncode({
+            'candidates': [
+              {
+                'content': {
+                  'parts': [
+                    {'text': rawJson},
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final extracted = await Design2DExtractorService.extractLayoutFromImage(
+        settings: const AiSettings(
+          analysisProvider: AiAnalysisProvider.gemini,
+          geminiApiKey: 'AIza-demo',
+          geminiAnalysisModel: 'gemini-2.5-flash',
+        ),
+        imageBytes: tinyJpeg,
+        hintProductType: DesignerProductType.doubleGate,
+        widthMeters: 4.0,
+        heightMeters: 1.8,
+        client: geminiMock,
+      );
+      expect(extracted.ornaments.length, 8);
+      expect(extracted.config.hasUnderArchStrip, isTrue);
+    },
+  );
+
+  testWidgets(
+    'Dizainas toggles Dirbtuvė / Blueprint modes and receives 2D handoff with tracing overlay',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(
+        const KalvioSamataApp(enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to Dizainas tab
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('Dizainas'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Dirbtuvė'), findsOneWidget);
+      expect(find.text('Blueprint'), findsOneWidget);
+      expect(find.text('+ Kalkė iš galerijos'), findsOneWidget);
+
+      // Toggle to Blueprint mode and back to Dirbtuvė
+      await tester.tap(find.text('Blueprint'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Dirbtuvė'));
+      await tester.pumpAndSettle();
+
+      // Send a 2D handoff payload (simulating "Perkelti į 2D brėžinį" from DI Dizaineris)
+      final sampleImg = img.Image(width: 32, height: 24);
+      img.fill(sampleImg, color: img.ColorRgb8(50, 70, 90));
+      final sampleJpeg = Uint8List.fromList(img.encodeJpg(sampleImg));
+
+      Design2DHandoff.sendToDizainas(
+        Design2DTransferPayload(
+          config: const DesignConfig(
+            template: DesignTemplate.doubleGate,
+            widthMeters: 4.0,
+            heightMeters: 1.8,
+            topShape: TopShape.arch,
+            archOffsetMeters: 0.25,
+            hasUnderArchStrip: true,
+            underArchOffsetMeters: 0.18,
+          ),
+          ornaments: const [
+            PlacedOrnament(
+              id: 'o1',
+              type: OrnamentType.rosette,
+              centerXMeters: 1.0,
+              centerYMeters: 0.9,
+              widthMeters: 0.36,
+              heightMeters: 0.36,
+            ),
+            PlacedOrnament(
+              id: 'o2',
+              type: OrnamentType.rosette,
+              centerXMeters: 3.0,
+              centerYMeters: 0.9,
+              widthMeters: 0.36,
+              heightMeters: 0.36,
+            ),
+          ],
+          tracingImageBytes: sampleJpeg,
+          tracingOpacity: 0.45,
+        ),
+      );
+
+      // Allow async ui.instantiateImageCodec to finish decoding the tracing JPEG
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+      });
+      await tester.pumpAndSettle();
+
+      // Verify tracing control bar ("Kalkė" + 45%) and 2 ornaments loaded
+      expect(find.text('Kalkė'), findsOneWidget);
+      expect(find.text('45%'), findsOneWidget);
+      expect(find.text('2 vnt.'), findsOneWidget);
+
+      // Toggle to Blueprint mode while keeping all elements intact
+      await tester.tap(find.text('Blueprint'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 vnt.'), findsOneWidget);
+    },
+  );
 
   testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (
     WidgetTester tester,

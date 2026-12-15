@@ -1,13 +1,18 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../models/design_config.dart';
 import '../models/metal_item.dart';
 import '../models/ornament.dart';
 import '../models/placed_metal.dart';
+import '../services/design_2d_handoff.dart';
 import '../services/estimate_storage.dart';
+import '../services/image_generation_service.dart';
 import '../services/metals_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
@@ -46,10 +51,16 @@ class _DizainasScreenState extends State<DizainasScreen> {
   final TransformationController _transformationController =
       TransformationController();
   final MetalsStore _metalsStore = MetalsStore.instance;
+  final ImagePicker _imagePicker = ImagePicker();
 
   DesignConfig _config = const DesignConfig();
   final List<PlacedMetal> _placedMetals = [];
   final List<PlacedOrnament> _ornaments = [];
+
+  DesignCanvasViewMode _viewMode = DesignCanvasViewMode.workshop;
+  ui.Image? _tracingImage;
+  bool _showTracingImage = true;
+  double _tracingOpacity = 0.42;
 
   String? _selectedMetalId;
   String? _selectedOrnamentId;
@@ -83,13 +94,122 @@ class _DizainasScreenState extends State<DizainasScreen> {
   void initState() {
     super.initState();
     _metalsStore.ensureLoaded();
+    Design2DHandoff.pendingPayload.addListener(_handleIncoming2DHandoff);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _handleIncoming2DHandoff();
+    });
   }
 
   @override
   void dispose() {
+    Design2DHandoff.pendingPayload.removeListener(_handleIncoming2DHandoff);
+    _tracingImage?.dispose();
     _longPressTimer?.cancel();
     _transformationController.dispose();
     super.dispose();
+  }
+
+  Future<void> _decodeAndSetTracingImage(Uint8List bytes) async {
+    try {
+      final codec = await ui.instantiateImageCodec(bytes);
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      if (!mounted) {
+        frame.image.dispose();
+        return;
+      }
+      final previous = _tracingImage;
+      setState(() {
+        _tracingImage = frame.image;
+        _showTracingImage = true;
+      });
+      previous?.dispose();
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Nepavyko užkrauti kalkės nuotraukos: $error'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  Future<void> _handleIncoming2DHandoff() async {
+    final payload = Design2DHandoff.consume();
+    if (payload == null || !mounted) {
+      return;
+    }
+
+    setState(() {
+      _viewMode = payload.viewMode;
+      _config = payload.config;
+      _placedMetals.clear();
+      _ornaments
+        ..clear()
+        ..addAll(payload.ornaments);
+      _tracingOpacity = payload.tracingOpacity.clamp(0.10, 0.80);
+      _showTracingImage = true;
+      _clearSelection();
+    });
+    _resetView();
+    await _decodeAndSetTracingImage(payload.tracingImageBytes);
+
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Brėžinys perkeltas (${payload.ornaments.length} orn.) su kalke fone. Visas detales galite redaguoti pirštu.',
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _pickTracingImageFromGallery() async {
+    try {
+      final picked = await _imagePicker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 80,
+      );
+      if (picked == null) {
+        return;
+      }
+      final rawBytes = await picked.readAsBytes();
+      final prepared = ImageGenerationService.prepareYardPhotoJpeg(rawBytes);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _viewMode = DesignCanvasViewMode.workshop;
+      });
+      await _decodeAndSetTracingImage(prepared);
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Nepavyko įkelti kalkės iš galerijos: $error'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
+  void _clearTracingImage() {
+    final previous = _tracingImage;
+    setState(() {
+      _tracingImage = null;
+      _showTracingImage = false;
+    });
+    previous?.dispose();
   }
 
   void _cancelLongPressTimer() {
@@ -1677,13 +1797,22 @@ class _DizainasScreenState extends State<DizainasScreen> {
             ),
             const SizedBox(height: 5),
 
-            // 2. Įrankių juosta: + Metalas, + Ornamentai, + Juosta po arka, Ištiesinti, Drobė
+            // 2. Įrankių juosta: Dirbtuvė/Blueprint, + Metalas, + Ornamentai, + Juosta po arka, + Kalkė, Ištiesinti, Drobė
             SizedBox(
               height: 36,
               child: ListView(
                 scrollDirection: Axis.horizontal,
                 padding: const EdgeInsets.symmetric(horizontal: 14),
                 children: [
+                  _ViewModeTogglePill(
+                    viewMode: _viewMode,
+                    onChanged: (nextMode) {
+                      setState(() {
+                        _viewMode = nextMode;
+                      });
+                    },
+                  ),
+                  const SizedBox(width: 6),
                   _CanvasToolButton(
                     icon: Icons.straighten_rounded,
                     label: '+ Metalas',
@@ -1708,6 +1837,16 @@ class _DizainasScreenState extends State<DizainasScreen> {
                       highlighted: _config.hasUnderArchStrip,
                       onTap: _addOrSelectUnderArchStrip,
                     ),
+                  ],
+                  const SizedBox(width: 6),
+                  _CanvasToolButton(
+                    icon: Icons.layers_outlined,
+                    label: '+ Kalkė iš galerijos',
+                    primary: false,
+                    highlighted: _tracingImage != null,
+                    onTap: _pickTracingImageFromGallery,
+                  ),
+                  if (!isBlank) ...[
                     if (_config.isTopCurved) ...[
                       const SizedBox(width: 6),
                       _CanvasToolButton(
@@ -1734,6 +1873,116 @@ class _DizainasScreenState extends State<DizainasScreen> {
                 ],
               ),
             ),
+
+            // 2b. Kalkės (fono nuotraukos) valdymo juostelė
+            if (_tracingImage != null) ...[
+              const SizedBox(height: 5),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Container(
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(
+                      color: _showTracingImage
+                          ? AppColors.accentSoft
+                          : AppColors.border,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      IconButton(
+                        onPressed: () {
+                          setState(() {
+                            _showTracingImage = !_showTracingImage;
+                          });
+                        },
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 30,
+                          minHeight: 30,
+                        ),
+                        tooltip: _showTracingImage
+                            ? 'Slėpti kalkę'
+                            : 'Rodyti kalkę',
+                        icon: Icon(
+                          _showTracingImage
+                              ? Icons.visibility_rounded
+                              : Icons.visibility_off_outlined,
+                          size: 18,
+                          color: _showTracingImage
+                              ? AppColors.accent
+                              : AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      const Text(
+                        'Kalkė',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      Expanded(
+                        child: SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 2.5,
+                            thumbShape: const RoundSliderThumbShape(
+                              enabledThumbRadius: 6.5,
+                            ),
+                            overlayShape: const RoundSliderOverlayShape(
+                              overlayRadius: 13.0,
+                            ),
+                            activeTrackColor: AppColors.accent,
+                            inactiveTrackColor: AppColors.border,
+                            thumbColor: AppColors.accent,
+                          ),
+                          child: Slider(
+                            value: _tracingOpacity.clamp(0.10, 0.80),
+                            min: 0.10,
+                            max: 0.80,
+                            divisions: 14,
+                            onChanged: _showTracingImage
+                                ? (v) {
+                                    setState(() {
+                                      _tracingOpacity = v;
+                                    });
+                                  }
+                                : null,
+                          ),
+                        ),
+                      ),
+                      Text(
+                        '${(_tracingOpacity * 100).round()}%',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.accent,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      IconButton(
+                        onPressed: _clearTracingImage,
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        tooltip: 'Pašalinti kalkę',
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          size: 16,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
             const SizedBox(height: 6),
 
             // 3. Interaktyvi 2D drobė (Canvas)
@@ -1745,8 +1994,14 @@ class _DizainasScreenState extends State<DizainasScreen> {
                   borderRadius: BorderRadius.circular(18),
                   child: Container(
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0E131A),
-                      border: Border.all(color: AppColors.border),
+                      color: _viewMode == DesignCanvasViewMode.blueprint
+                          ? DesignCanvasPainter.blueprintBackground
+                          : DesignCanvasPainter.workshopBackground,
+                      border: Border.all(
+                        color: _viewMode == DesignCanvasViewMode.blueprint
+                            ? const Color(0xFF38BDF8)
+                            : AppColors.border,
+                      ),
                       borderRadius: BorderRadius.circular(18),
                     ),
                     child: LayoutBuilder(
@@ -1794,6 +2049,10 @@ class _DizainasScreenState extends State<DizainasScreen> {
                                       isDraggingUnderArchStrip: _dragMode ==
                                           _CanvasDragMode.dragUnderArchStrip,
                                       isSnappedAxis: _isSnappedAxis,
+                                      viewMode: _viewMode,
+                                      tracingImage: _tracingImage,
+                                      showTracingImage: _showTracingImage,
+                                      tracingOpacity: _tracingOpacity,
                                     ),
                                     child: const SizedBox.expand(),
                                   ),
@@ -2188,6 +2447,85 @@ class _ExactNumberDialogState extends State<_ExactNumberDialog> {
           child: const Text('Taikyti'),
         ),
       ],
+    );
+  }
+}
+
+class _ViewModeTogglePill extends StatelessWidget {
+  const _ViewModeTogglePill({
+    required this.viewMode,
+    required this.onChanged,
+  });
+
+  final DesignCanvasViewMode viewMode;
+  final ValueChanged<DesignCanvasViewMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget buildSide(DesignCanvasViewMode mode, IconData icon) {
+      final isSelected = viewMode == mode;
+      final isBlueprint = mode == DesignCanvasViewMode.blueprint;
+      return InkWell(
+        onTap: () => onChanged(mode),
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? (isBlueprint ? const Color(0xFF0D2B4E) : AppColors.accentSoft)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            border: isSelected
+                ? Border.all(
+                    color:
+                        isBlueprint ? const Color(0xFF38BDF8) : AppColors.accent,
+                  )
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 13,
+                color: isSelected
+                    ? (isBlueprint ? const Color(0xFF7DD3FC) : AppColors.accent)
+                    : AppColors.textSecondary,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                mode.label,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w800,
+                  color: isSelected
+                      ? (isBlueprint
+                          ? const Color(0xFFF0F9FF)
+                          : AppColors.accent)
+                      : AppColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          buildSide(DesignCanvasViewMode.workshop, Icons.handyman_outlined),
+          const SizedBox(width: 2),
+          buildSide(DesignCanvasViewMode.blueprint, Icons.architecture_rounded),
+        ],
+      ),
     );
   }
 }
