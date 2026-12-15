@@ -805,6 +805,8 @@ void main() {
         widthMeters: 4.0,
         heightMeters: 1.8,
         barSpacingCm: 12.0,
+        hasUnderArchStrip: true,
+        underArchOffsetMeters: 0.18,
       );
       final straightSummary = straightCfg.calculateSummary();
 
@@ -813,8 +815,6 @@ void main() {
           TopControlPoint(id: 'p1', t: 0.25, offsetMeters: 0.25),
           TopControlPoint(id: 'p2', t: 0.75, offsetMeters: -0.15),
         ],
-        hasUnderArchStrip: true,
-        underArchOffsetMeters: 0.18,
       );
 
       // Curve passes through both control points & anchors at edges
@@ -832,7 +832,12 @@ void main() {
         waveSummary.frameLengthMeters,
         greaterThan(straightSummary.frameLengthMeters),
       );
-      expect(waveSummary.underArchStripLengthMeters, greaterThan(4.0));
+      // Curved under-arch strip is strictly longer than straight inner leaf span (~3.82 m)
+      expect(
+        waveSummary.underArchStripLengthMeters,
+        greaterThan(straightSummary.underArchStripLengthMeters),
+      );
+      expect(waveSummary.underArchStripLengthMeters, greaterThan(3.90));
 
       // Vertical bars adapt to wave peak (left) vs valley (right)
       final leftBar = waveSummary.verticalBars.firstWhere(
