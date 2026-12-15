@@ -362,56 +362,22 @@ class _DizainasScreenState extends State<DizainasScreen> {
       return;
     }
 
-    final controller = TextEditingController(
-      text: formatDecimal(selected.lengthMeters, decimals: 3)
-          .replaceFirst(RegExp(r'0+$'), '')
-          .replaceFirst(RegExp(r',$'), ''),
-    );
-
     final result = await showDialog<double>(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: const BorderSide(color: AppColors.border),
-        ),
-        title: const Text('Įvesti tikslų ilgį'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(
-            labelText: 'Ilgis (m)',
-            hintText: 'pvz., 1,455',
-            helperText: 'Nuo 0,05 m iki 12,0 m (galima iki milimetro)',
-            suffixText: 'm',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Atšaukti'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final parsed = parseNonNegativeDouble(
-                controller.text,
-                fallback: -1,
-              );
-              if (parsed < PlacedMetal.minLengthMeters ||
-                  parsed > PlacedMetal.maxLengthMeters) {
-                return;
-              }
-              Navigator.of(context).pop(parsed);
-            },
-            child: const Text('Taikyti'),
-          ),
-        ],
+      builder: (context) => _ExactNumberDialog(
+        title: 'Įvesti tikslų ilgį',
+        fieldLabel: 'Ilgis (m)',
+        hintText: 'pvz., 1,455',
+        helperText: 'Nuo 0,05 m iki 12,0 m (galima iki milimetro)',
+        unitLabel: 'm',
+        initialText: formatDecimal(selected.lengthMeters, decimals: 3)
+            .replaceFirst(RegExp(r'0+$'), '')
+            .replaceFirst(RegExp(r',$'), ''),
+        minValue: PlacedMetal.minLengthMeters,
+        maxValue: PlacedMetal.maxLengthMeters,
       ),
     );
 
-    controller.dispose();
     if (result != null && mounted) {
       final latest = _selectedMetal;
       if (latest != null) {
@@ -573,54 +539,21 @@ class _DizainasScreenState extends State<DizainasScreen> {
     required double maxValue,
     required ValueChanged<double> onSubmitted,
   }) async {
-    final controller = TextEditingController(
-      text: formatCompactNumber(currentValue),
-    );
-
     final result = await showDialog<double>(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: const BorderSide(color: AppColors.border),
-        ),
-        title: Text(title),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: InputDecoration(
-            labelText: '$title ($unitLabel)',
-            helperText:
-                'Intervalas: ${formatCompactNumber(minValue)} – ${formatCompactNumber(maxValue)} $unitLabel',
-            suffixText: unitLabel,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('Atšaukti'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final parsed = parseNonNegativeDouble(
-                controller.text,
-                fallback: -1,
-              );
-              if (parsed < minValue || parsed > maxValue) {
-                return;
-              }
-              Navigator.of(context).pop(parsed);
-            },
-            child: const Text('Taikyti'),
-          ),
-        ],
+      builder: (context) => _ExactNumberDialog(
+        title: title,
+        fieldLabel: '$title ($unitLabel)',
+        helperText:
+            'Intervalas: ${formatCompactNumber(minValue)} – ${formatCompactNumber(maxValue)} $unitLabel',
+        unitLabel: unitLabel,
+        initialText: formatCompactNumber(currentValue),
+        minValue: minValue,
+        maxValue: maxValue,
       ),
     );
 
-    controller.dispose();
-    if (result != null) {
+    if (result != null && mounted) {
       onSubmitted(result);
     }
   }
@@ -1776,6 +1709,89 @@ class _DizainasScreenState extends State<DizainasScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ExactNumberDialog extends StatefulWidget {
+  const _ExactNumberDialog({
+    required this.title,
+    required this.fieldLabel,
+    required this.helperText,
+    required this.unitLabel,
+    required this.initialText,
+    required this.minValue,
+    required this.maxValue,
+    this.hintText,
+  });
+
+  final String title;
+  final String fieldLabel;
+  final String helperText;
+  final String unitLabel;
+  final String initialText;
+  final double minValue;
+  final double maxValue;
+  final String? hintText;
+
+  @override
+  State<_ExactNumberDialog> createState() => _ExactNumberDialogState();
+}
+
+class _ExactNumberDialogState extends State<_ExactNumberDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialText);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: const BorderSide(color: AppColors.border),
+      ),
+      title: Text(widget.title),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        decoration: InputDecoration(
+          labelText: widget.fieldLabel,
+          hintText: widget.hintText,
+          helperText: widget.helperText,
+          suffixText: widget.unitLabel,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Atšaukti'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final parsed = parseNonNegativeDouble(
+              _controller.text,
+              fallback: -1,
+            );
+            if (parsed < widget.minValue || parsed > widget.maxValue) {
+              return;
+            }
+            Navigator.of(context).pop(parsed);
+          },
+          child: const Text('Taikyti'),
+        ),
+      ],
     );
   }
 }
