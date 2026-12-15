@@ -11,7 +11,7 @@ Flutter Android programėlė kalviams (`lt.kalviosamata.app`), sukurta su modern
   - Bazinė juodojo metalo kaina (`€/kg`, numatyta `1,30 €/kg`), automatiškai perskaičiuojanti visus „Pagal kg“ metalus.
   - Kiekvienam įrašui rodoma tiek vieneto kaina (`€/m`, `€/m²`, `€/vnt.`), tiek kaina už kilogramą (`€/kg | svoris`).
   - Galimybė redaguoti bet kurį įrašą (perjungti „Pagal kg“ / „Fiksuota kaina“, keisti svorį, kainą, pavadinimą, ištrinti) ir pridėti naujus savo įrašus; visi pakeitimai išsaugomi telefone.
-- **DI Foto** – nuotraukos įkėlimas ir gaminio matmenų (`Plotis (m)`, `Aukštis (m)`) įvedimas.
+- **DI Foto** – realių nuotraukų (per kamerą) ir DI sukurtų dizainų / eskizų (iš galerijos) analizė per **Gemini 2.5 Flash API** (su lokaliai Nustatymuose saugomu vartotojo API raktu), susieta su vartotojo „Metalai“ katalogu, preliminariu svorio, medžiagų ir darbo kainos rėžiu bei vieno mygtuko perkėlimu į „Sąmata“.
 - **Dizainas** – interaktyvi 2D brėžinių lenta su priartinimu, 5 gaminio šablonais („Dvivėriai vartai“, „Stumdomi (gembiniai) vartai“ su reguliuojama atsvaros uodega, „Varteliai“, „Tvoros segmentas“, „Balkono turėklas“), rankiniu būdu tempiama arkos / įgaubimo rankenėle, 8 vektorinių kalviškų ornamentų katalogu (perkėlimas, tampymas išlaikant vienodą linijos storį, sukimas, kopijavimas, apvertimas, ištrynimas), gyva suvestine ir vieno mygtuko perkėlimu **„Į sąmatą“** su metalų parinkimu tiesiai iš „Metalai“ katalogo.
 
 ## Automatinis APK kūrimas ir atnaujinimai iš GitHub

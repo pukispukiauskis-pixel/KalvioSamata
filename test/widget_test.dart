@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,7 +11,9 @@ import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/models/ornament.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
 import 'package:kalvio_samata/services/design_to_estimate_builder.dart';
+import 'package:kalvio_samata/services/gemini_photo_service.dart';
 import 'package:kalvio_samata/services/metals_store.dart';
+import 'package:kalvio_samata/services/settings_service.dart';
 import 'package:kalvio_samata/widgets/ornament_painter.dart';
 import 'package:kalvio_samata/widgets/update_dialog.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -240,9 +243,12 @@ void main() {
     // 3. DI Foto
     await tester.tap(navTab('DI Foto'));
     await tester.pumpAndSettle();
-    expect(find.text('Įkelti nuotrauką'), findsOneWidget);
+    expect(find.text('Fotografuoti'), findsOneWidget);
+    expect(find.text('Įkelti foto / DI dizainą'), findsOneWidget);
     expect(find.text('Plotis (m)'), findsOneWidget);
     expect(find.text('Aukštis (m)'), findsOneWidget);
+    expect(find.text('Pastabos'), findsOneWidget);
+    expect(find.text('Skaičiuoti preliminarią kainą'), findsOneWidget);
 
     // 4. Dizainas
     await tester.tap(navTab('Dizainas'));
@@ -521,6 +527,111 @@ void main() {
     expect(find.text('C-profilis 70x70x4'), findsOneWidget);
     expect(find.text('Slenkančių vartų ratukų komplektas'), findsOneWidget);
     expect(find.text('C-elementas'), findsOneWidget);
+  });
+
+  test('GeminiPhotoService builds request, parses JSON, and creates Estimate', () async {
+    await MetalsStore.instance.ensureLoaded();
+    final store = MetalsStore.instance;
+    final sampleBytes = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0x01]);
+
+    final request = GeminiPhotoService.buildRequestBody(
+      imageBytes: sampleBytes,
+      mimeType: 'image/jpeg',
+      widthMeters: 4.0,
+      heightMeters: 1.8,
+      notes: 'Dvivėriai vartai',
+      store: store,
+    );
+
+    final genCfg = request['generationConfig'] as Map<String, dynamic>;
+    expect(genCfg['responseMimeType'], 'application/json');
+
+    final geminiJson = jsonEncode({
+      'candidates': [
+        {
+          'content': {
+            'parts': [
+              {
+                'text': jsonEncode({
+                  'aprasymas':
+                      'Dvivėriai kaltiniai vartai su C-elementais, vidutinio sudėtingumo.',
+                  'medziagos': [
+                    {
+                      'pavadinimas': '60x40x2 vamzdis',
+                      'kiekis': 16.0,
+                      'vienetas': 'm',
+                      'svoris_kg': 46.88,
+                      'kaina_eur': 60.94,
+                    },
+                    {
+                      'pavadinimas': 'Kvadratas 12x12',
+                      'kiekis': 45.0,
+                      'vienetas': 'm',
+                      'svoris_kg': 50.85,
+                      'kaina_eur': 66.11,
+                    },
+                    {
+                      'pavadinimas': 'C-elementas',
+                      'kiekis': 12.0,
+                      'vienetas': 'vnt.',
+                      'svoris_kg': 4.20,
+                      'kaina_eur': 26.40,
+                    },
+                  ],
+                  'darbo_kaina_nuo': 400.0,
+                  'darbo_kaina_iki': 600.0,
+                  'bendra_kaina_nuo': 570.0,
+                  'bendra_kaina_iki': 770.0,
+                }),
+              },
+            ],
+          },
+        },
+      ],
+    });
+
+    final parsed = GeminiPhotoService.parseGeminiResponse(geminiJson);
+    expect(parsed.materials.length, 3);
+    expect(parsed.totalWeightKg, closeTo(101.93, 0.01));
+    expect(parsed.averageLaborCostEur, closeTo(500.0, 0.01));
+
+    final estimate = parsed.toEstimate(
+      store: store,
+      widthMeters: 4.0,
+      heightMeters: 1.8,
+      notes: 'Dvivėriai vartai',
+    );
+    expect(estimate.title, 'Dvivėriai vartai (4.0 x 1.8 m)');
+    expect(estimate.laborCost, closeTo(500.0, 0.01));
+    expect(estimate.metals.length, 3);
+    expect(estimate.metals.first.metalId, 'pipe_60x40x2');
+    expect(estimate.metals.last.metalId, 'forged_c_element');
+    expect(estimate.metals.last.quantity, 12.0);
+  });
+
+  testWidgets('Settings screen saves Gemini API key locally', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(
+      const KalvioSamataApp(enableAutoUpdateCheck: false),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Nustatymai').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Nustatymai'), findsOneWidget);
+    expect(find.text('Gemini API raktas'), findsOneWidget);
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Gemini API raktas'),
+      'test-gemini-key-12345',
+    );
+    await tester.tap(find.text('Išsaugoti'));
+    await tester.pumpAndSettle();
+
+    final stored = await SettingsService.loadGeminiApiKey();
+    expect(stored, 'test-gemini-key-12345');
   });
 
   testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (

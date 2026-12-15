@@ -4,6 +4,7 @@ import '../models/metal_item.dart';
 import '../services/metals_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/app_settings_button.dart';
 import '../widgets/app_version_badge.dart';
 
 class MetalaiScreen extends StatefulWidget {
@@ -139,6 +140,7 @@ class _MetalaiScreenState extends State<MetalaiScreen> {
       appBar: AppBar(
         title: const Text('Metalai'),
         actions: const [
+          AppSettingsButton(),
           AppVersionBadge(),
         ],
       ),

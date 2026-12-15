@@ -1,0 +1,497 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+
+import '../models/estimate.dart';
+import '../models/metal_item.dart';
+import 'metals_store.dart';
+
+class GeminiApiException implements Exception {
+  const GeminiApiException(this.message, {this.isAuthError = false});
+
+  final String message;
+  final bool isAuthError;
+
+  @override
+  String toString() => message;
+}
+
+class DiPhotoMaterial {
+  const DiPhotoMaterial({
+    required this.name,
+    required this.quantity,
+    required this.unit,
+    required this.weightKg,
+    required this.costEur,
+  });
+
+  final String name;
+  final double quantity;
+  final String unit;
+  final double weightKg;
+  final double costEur;
+
+  factory DiPhotoMaterial.fromJson(Map<String, dynamic> json) {
+    return DiPhotoMaterial(
+      name: (json['pavadinimas'] as String?)?.trim() ?? 'Metalas',
+      quantity: _toDouble(json['kiekis']),
+      unit: (json['vienetas'] as String?)?.trim() ?? 'm',
+      weightKg: _toDouble(json['svoris_kg']),
+      costEur: _toDouble(json['kaina_eur']),
+    );
+  }
+}
+
+class DiPhotoAnalysisResult {
+  const DiPhotoAnalysisResult({
+    required this.description,
+    required this.materials,
+    required this.laborCostMin,
+    required this.laborCostMax,
+    required this.totalCostMin,
+    required this.totalCostMax,
+  });
+
+  final String description;
+  final List<DiPhotoMaterial> materials;
+  final double laborCostMin;
+  final double laborCostMax;
+  final double totalCostMin;
+  final double totalCostMax;
+
+  double get totalWeightKg =>
+      materials.fold<double>(0.0, (sum, item) => sum + item.weightKg);
+
+  double get totalMaterialsCostEur =>
+      materials.fold<double>(0.0, (sum, item) => sum + item.costEur);
+
+  double get averageLaborCostEur {
+    final avg = (laborCostMin + laborCostMax) / 2.0;
+    return (avg * 100).round() / 100.0;
+  }
+
+  factory DiPhotoAnalysisResult.fromJson(Map<String, dynamic> json) {
+    final rawMaterials = json['medziagos'] as List<dynamic>? ?? const [];
+    final materials = rawMaterials
+        .whereType<Map<String, dynamic>>()
+        .map(DiPhotoMaterial.fromJson)
+        .where((item) => item.name.isNotEmpty && item.quantity > 0)
+        .toList();
+
+    final laborMin = _toDouble(json['darbo_kaina_nuo']);
+    final laborMax = _toDouble(json['darbo_kaina_iki']);
+    final materialsSum = materials.fold<double>(0.0, (s, m) => s + m.costEur);
+
+    final rawTotalMin = _toDouble(json['bendra_kaina_nuo']);
+    final rawTotalMax = _toDouble(json['bendra_kaina_iki']);
+    final totalMin = rawTotalMin > 0 ? rawTotalMin : materialsSum + laborMin;
+    final totalMax = rawTotalMax > 0
+        ? rawTotalMax
+        : (materialsSum + (laborMax >= laborMin ? laborMax : laborMin));
+
+    return DiPhotoAnalysisResult(
+      description: (json['aprasymas'] as String?)?.trim() ?? '',
+      materials: materials,
+      laborCostMin: laborMin,
+      laborCostMax: laborMax >= laborMin ? laborMax : laborMin,
+      totalCostMin: totalMin,
+      totalCostMax: totalMax >= totalMin ? totalMax : totalMin,
+    );
+  }
+
+  Estimate toEstimate({
+    required MetalsStore store,
+    required double widthMeters,
+    required double heightMeters,
+    required String notes,
+  }) {
+    final now = DateTime.now();
+    final baseTs = now.microsecondsSinceEpoch;
+    final lines = <EstimateMetalLine>[];
+    int seq = 0;
+
+    for (final mat in materials) {
+      seq++;
+      final matched = _matchCatalogItem(store, mat.name);
+      final parsedMetalUnit = matched?.unit ?? _parseMetalUnit(mat.unit);
+      final qtyUnit = switch (parsedMetalUnit) {
+        MetalUnit.meter => QuantityUnit.meters,
+        MetalUnit.squareMeter => QuantityUnit.squareMeters,
+        MetalUnit.piece => QuantityUnit.pieces,
+      };
+
+      final double weightPerUnit;
+      final double pricePerUnit;
+      if (matched != null) {
+        weightPerUnit = matched.weightPerUnit;
+        pricePerUnit = store.unitPriceOf(matched);
+      } else {
+        weightPerUnit = mat.quantity > 0 ? mat.weightKg / mat.quantity : 0.0;
+        pricePerUnit = mat.quantity > 0 ? mat.costEur / mat.quantity : 0.0;
+      }
+
+      lines.add(
+        EstimateMetalLine(
+          id: 'di_line_${baseTs}_$seq',
+          metalId: matched?.id ?? 'di_custom_$seq',
+          metalName: matched?.name ?? mat.name,
+          metalUnit: parsedMetalUnit,
+          weightPerUnit: weightPerUnit,
+          pricePerUnit: pricePerUnit,
+          unit: qtyUnit,
+          quantity: (mat.quantity * 100).round() / 100.0,
+          pieceLengthMeters: matched?.standardLengthMeters ?? 6.0,
+        ),
+      );
+    }
+
+    final cleanNotes = notes.trim();
+    final dims =
+        '${widthMeters.toStringAsFixed(1)} x ${heightMeters.toStringAsFixed(1)} m';
+    final title = cleanNotes.isNotEmpty
+        ? '$cleanNotes ($dims)'
+        : 'DI Foto sąmata $dims';
+
+    return Estimate(
+      id: 'est_$baseTs',
+      title: title,
+      createdAt: now,
+      updatedAt: now,
+      metals: lines,
+      wastePercent: 10.0,
+      laborCost: averageLaborCostEur,
+    );
+  }
+
+  static MetalItem? _matchCatalogItem(MetalsStore store, String aiName) {
+    final lower = aiName.trim().toLowerCase();
+    if (lower.isEmpty) {
+      return null;
+    }
+
+    // 1. Exact case-insensitive match
+    for (final item in store.items) {
+      if (item.name.trim().toLowerCase() == lower) {
+        return item;
+      }
+    }
+
+    // 2. Normalized substring match
+    String normalize(String s) => s
+        .toLowerCase()
+        .replaceAll('ø', '')
+        .replaceAll(RegExp(r'[^a-z0-9ąčęėįšųūž]+'), '');
+
+    final normAi = normalize(lower);
+    if (normAi.isEmpty) {
+      return null;
+    }
+
+    for (final item in store.items) {
+      final normItem = normalize(item.name);
+      if (normItem == normAi ||
+          normAi.contains(normItem) ||
+          normItem.contains(normAi)) {
+        return item;
+      }
+    }
+
+    return null;
+  }
+
+  static MetalUnit _parseMetalUnit(String rawUnit) {
+    final normalized = rawUnit.trim().toLowerCase();
+    if (normalized.contains('m2') || normalized.contains('m²')) {
+      return MetalUnit.squareMeter;
+    }
+    if (normalized.contains('vnt') || normalized.contains('pcs')) {
+      return MetalUnit.piece;
+    }
+    return MetalUnit.meter;
+  }
+}
+
+class GeminiPhotoService {
+  GeminiPhotoService._();
+
+  static const String endpoint =
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+
+  static const String systemInstruction =
+      'Tu esi patyręs Lietuvos kalvis ir sąmatininkas. Išanalizuok pateiktą vaizdą (tai gali būti reali nuotrauka arba DI sukurtas dizaino eskizas) ir nurodytus matmenis. Parink realistiškus profilius ir kaltinius elementus iš pateikto metalų katalogo, suskaičiuok jų preliminarius kiekius (metrais arba vienetais), bendrą svorį, metalo kainą ir orientacinę darbo kainą (įvertinant sudėtingumą ir ornamentų gausą).';
+
+  static String detectMimeType(String? fileName, Uint8List bytes) {
+    if (bytes.length >= 4) {
+      if (bytes[0] == 0x89 &&
+          bytes[1] == 0x50 &&
+          bytes[2] == 0x4E &&
+          bytes[3] == 0x47) {
+        return 'image/png';
+      }
+      if (bytes[0] == 0x52 &&
+          bytes[1] == 0x49 &&
+          bytes[2] == 0x46 &&
+          bytes[3] == 0x46) {
+        return 'image/webp';
+      }
+    }
+    final lower = (fileName ?? '').toLowerCase();
+    if (lower.endsWith('.png')) {
+      return 'image/png';
+    }
+    if (lower.endsWith('.webp')) {
+      return 'image/webp';
+    }
+    return 'image/jpeg';
+  }
+
+  static String buildCatalogPromptText(MetalsStore store) {
+    final buffer = StringBuffer();
+    buffer.writeln(
+      'Vartotojo dabartinis metalų katalogas (bazinė juodojo metalo kaina: ${store.basePricePerKg.toStringAsFixed(2)} €/kg):',
+    );
+    for (final item in store.items) {
+      final price = store.unitPriceOf(item);
+      buffer.writeln(
+        '- "${item.name}" | kategorija: ${item.category.label} | vnt.: ${item.unit.shortLabel} | svoris: ${item.weightPerUnit.toStringAsFixed(2)} ${item.unit.weightUnitLabel} | kaina: ${price.toStringAsFixed(2)} ${item.unit.priceUnitLabel}',
+      );
+    }
+    return buffer.toString();
+  }
+
+  static Map<String, dynamic> buildRequestBody({
+    required Uint8List imageBytes,
+    required String mimeType,
+    required double widthMeters,
+    required double heightMeters,
+    required String notes,
+    required MetalsStore store,
+  }) {
+    final area = widthMeters * heightMeters;
+    final catalogText = buildCatalogPromptText(store);
+
+    final userPrompt = '''
+Gaminio matmenys:
+- Plotis: ${widthMeters.toStringAsFixed(2)} m
+- Aukštis: ${heightMeters.toStringAsFixed(2)} m
+- Orientacinis plotas: ${area.toStringAsFixed(2)} m²
+${notes.trim().isNotEmpty ? '- Pastabos: ${notes.trim()}\n' : ''}
+$catalogText
+Nurodymai atsakymui:
+1. Medžiagų pavadinimus imk TIKSLIAI tokius, kokie pateikti kataloge aukščiau (tarp kabučių).
+2. Kiekvienai medžiagai tiksliai apskaičiuok `svoris_kg = kiekis * svoris_už_vienetą` ir `kaina_eur = kiekis * kaina_už_vienetą`.
+3. `darbo_kaina_nuo` ir `darbo_kaina_iki` – realistiška Lietuvos kalvio gamybos darbo kaina eurais (įvertinus virinimą, šlifavimą, ornamentų sudėtingumą ir montavimo paruošimą).
+4. `bendra_kaina_nuo` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_nuo`.
+5. `bendra_kaina_iki` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_iki`.
+6. Grąžink tik galiojantį JSON pagal nurodytą schemą, visą tekstą rašyk lietuvių kalba.
+''';
+
+    return {
+      'system_instruction': {
+        'parts': [
+          {'text': systemInstruction},
+        ],
+      },
+      'contents': [
+        {
+          'role': 'user',
+          'parts': [
+            {'text': userPrompt},
+            {
+              'inline_data': {
+                'mime_type': mimeType,
+                'data': base64Encode(imageBytes),
+              },
+            },
+          ],
+        },
+      ],
+      'generationConfig': {
+        'temperature': 0.2,
+        'responseMimeType': 'application/json',
+        'responseSchema': {
+          'type': 'OBJECT',
+          'properties': {
+            'aprasymas': {'type': 'STRING'},
+            'medziagos': {
+              'type': 'ARRAY',
+              'items': {
+                'type': 'OBJECT',
+                'properties': {
+                  'pavadinimas': {'type': 'STRING'},
+                  'kiekis': {'type': 'NUMBER'},
+                  'vienetas': {'type': 'STRING'},
+                  'svoris_kg': {'type': 'NUMBER'},
+                  'kaina_eur': {'type': 'NUMBER'},
+                },
+                'required': [
+                  'pavadinimas',
+                  'kiekis',
+                  'vienetas',
+                  'svoris_kg',
+                  'kaina_eur',
+                ],
+              },
+            },
+            'darbo_kaina_nuo': {'type': 'NUMBER'},
+            'darbo_kaina_iki': {'type': 'NUMBER'},
+            'bendra_kaina_nuo': {'type': 'NUMBER'},
+            'bendra_kaina_iki': {'type': 'NUMBER'},
+          },
+          'required': [
+            'aprasymas',
+            'medziagos',
+            'darbo_kaina_nuo',
+            'darbo_kaina_iki',
+            'bendra_kaina_nuo',
+            'bendra_kaina_iki',
+          ],
+        },
+      },
+    };
+  }
+
+  static DiPhotoAnalysisResult parseGeminiResponse(String rawResponseBody) {
+    final decoded = jsonDecode(rawResponseBody);
+    if (decoded is! Map<String, dynamic>) {
+      throw const GeminiApiException('Netikėtas Gemini API atsakymo formatas.');
+    }
+
+    final candidates = decoded['candidates'] as List<dynamic>? ?? const [];
+    if (candidates.isEmpty) {
+      throw const GeminiApiException(
+        'DI negrąžino analizės rezultato. Pabandykite kitą nuotrauką.',
+      );
+    }
+
+    final firstCandidate = candidates.first as Map<String, dynamic>;
+    final content = firstCandidate['content'] as Map<String, dynamic>?;
+    final parts = content?['parts'] as List<dynamic>? ?? const [];
+    if (parts.isEmpty) {
+      throw const GeminiApiException('DI atsakymas buvo tuščias.');
+    }
+
+    String rawText = '';
+    for (final part in parts) {
+      if (part is Map<String, dynamic> && part['text'] is String) {
+        rawText = (part['text'] as String).trim();
+        if (rawText.isNotEmpty) {
+          break;
+        }
+      }
+    }
+
+    if (rawText.isEmpty) {
+      throw const GeminiApiException('DI negrąžino JSON teksto.');
+    }
+
+    // Strip markdown fences if model ever wraps JSON
+    String cleaned = rawText;
+    if (cleaned.startsWith('```')) {
+      cleaned = cleaned
+          .replaceFirst(RegExp(r'^```(?:json)?\s*', caseSensitive: false), '')
+          .replaceFirst(RegExp(r'\s*```$'), '')
+          .trim();
+    }
+
+    final payload = jsonDecode(cleaned);
+    if (payload is! Map<String, dynamic>) {
+      throw const GeminiApiException(
+        'Nepavyko nuskaityti DI grąžinto sąmatos JSON.',
+      );
+    }
+
+    return DiPhotoAnalysisResult.fromJson(payload);
+  }
+
+  static Future<DiPhotoAnalysisResult> analyzePhoto({
+    required String apiKey,
+    required Uint8List imageBytes,
+    required String mimeType,
+    required double widthMeters,
+    required double heightMeters,
+    required String notes,
+    required MetalsStore store,
+    http.Client? client,
+  }) async {
+    final trimmedKey = apiKey.trim();
+    if (trimmedKey.isEmpty) {
+      throw const GeminiApiException(
+        'Neįvestas Gemini API raktas.',
+        isAuthError: true,
+      );
+    }
+
+    final body = buildRequestBody(
+      imageBytes: imageBytes,
+      mimeType: mimeType,
+      widthMeters: widthMeters,
+      heightMeters: heightMeters,
+      notes: notes,
+      store: store,
+    );
+
+    final httpClient = client ?? http.Client();
+    try {
+      final response = await httpClient
+          .post(
+            Uri.parse(endpoint),
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'x-goog-api-key': trimmedKey,
+            },
+            body: jsonEncode(body),
+          )
+          .timeout(const Duration(seconds: 60));
+
+      if (response.statusCode == 200) {
+        return parseGeminiResponse(utf8.decode(response.bodyBytes));
+      }
+
+      if (response.statusCode == 400 ||
+          response.statusCode == 401 ||
+          response.statusCode == 403) {
+        throw const GeminiApiException(
+          'Neteisingas arba negaliojantis Gemini API raktas. Patikrinkite raktą Nustatymuose.',
+          isAuthError: true,
+        );
+      }
+
+      if (response.statusCode == 429) {
+        throw const GeminiApiException(
+          'Viršytas Gemini API užklausų limitas. Pabandykite dar kartą po minutės.',
+        );
+      }
+
+      throw GeminiApiException(
+        'Gemini serverio klaida (HTTP ${response.statusCode}). Bandykite dar kartą.',
+      );
+    } on TimeoutException {
+      throw const GeminiApiException(
+        'DI analizė užtruko per ilgai. Patikrinkite interneto ryšį ir bandykite dar kartą.',
+      );
+    } on GeminiApiException {
+      rethrow;
+    } catch (error) {
+      throw GeminiApiException(
+        'Nepavyko prisijungti prie Gemini API: $error',
+      );
+    } finally {
+      if (client == null) {
+        httpClient.close();
+      }
+    }
+  }
+}
+
+double _toDouble(dynamic value) {
+  if (value is num) {
+    return value.toDouble();
+  }
+  if (value is String) {
+    return double.tryParse(value.trim().replaceAll(',', '.')) ?? 0.0;
+  }
+  return 0.0;
+}

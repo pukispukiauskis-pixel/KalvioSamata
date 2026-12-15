@@ -4,6 +4,7 @@ import '../models/estimate.dart';
 import '../services/estimate_storage.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../widgets/app_settings_button.dart';
 import '../widgets/app_version_badge.dart';
 import 'samata_editor_screen.dart';
 
@@ -121,6 +122,7 @@ class _SamataScreenState extends State<SamataScreen> {
       appBar: AppBar(
         title: const Text('Kalvio Sąmata'),
         actions: const [
+          AppSettingsButton(),
           AppVersionBadge(),
         ],
       ),
