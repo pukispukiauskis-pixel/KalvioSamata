@@ -108,6 +108,13 @@ class CuttingOptimizationResult {
     required this.overallWastePercent,
     required this.totalLinearPurchaseCostEur,
     required this.totalBoughtElementsCostEur,
+    this.gateType = GateCuttingType.doubleGate,
+    this.jointType = FrameJointType.butt90,
+    this.hingeGapMm = 25.0,
+    this.centerGapMm = 20.0,
+    this.frameProfileWidthMm = 40.0,
+    this.openingWidthMeters,
+    this.leafOuterWidthMm,
   });
 
   final double stockLengthMeters;
@@ -120,6 +127,13 @@ class CuttingOptimizationResult {
   final double overallWastePercent;
   final double totalLinearPurchaseCostEur;
   final double totalBoughtElementsCostEur;
+  final GateCuttingType gateType;
+  final FrameJointType jointType;
+  final double hingeGapMm;
+  final double centerGapMm;
+  final double frameProfileWidthMm;
+  final double? openingWidthMeters;
+  final double? leafOuterWidthMm;
 
   double get totalPurchaseCostEur =>
       totalLinearPurchaseCostEur + totalBoughtElementsCostEur;
@@ -153,6 +167,179 @@ class _MutableBar {
 
 class CuttingOptimizer {
   CuttingOptimizer._();
+
+  /// Parses frame profile face width in millimeters from catalog metal names
+  /// (e.g., `50x50x2` -> `50 mm`, `60x40x2` -> `40 mm`, `80x80x3` -> `80 mm`).
+  static double extractProfileWidthMm(
+    String metalName, {
+    double fallbackMm = 40.0,
+  }) {
+    final match = RegExp(
+      r'(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)',
+      caseSensitive: false,
+    ).firstMatch(metalName);
+    if (match != null) {
+      final a = double.tryParse(match.group(1)!.replaceAll(',', '.'));
+      final b = double.tryParse(match.group(2)!.replaceAll(',', '.'));
+      if (a != null && b != null) {
+        if (a >= 15.0 && b >= 15.0) {
+          // For rectangular tubes (e.g. 60x40x2), the narrow face (40 mm) is the
+          // standard front-elevation frame width; for square tubes (50x50x2), both match.
+          return math.min(a, b);
+        }
+        if (a >= 10.0) {
+          return a;
+        }
+      }
+    }
+    return fallbackMm;
+  }
+
+  /// Infers clear opening width & height (meters) from saved cutting settings or estimate title.
+  static ({double? widthMeters, double? heightMeters}) inferOpeningDimensions(
+    Estimate estimate,
+  ) {
+    double? w = estimate.cuttingSettings.openingWidthMeters;
+    double? h = estimate.cuttingSettings.openingHeightMeters;
+    if (w == null || h == null) {
+      final match = RegExp(
+        r'(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)',
+        caseSensitive: false,
+      ).firstMatch(estimate.title);
+      if (match != null) {
+        final parsedW = double.tryParse(match.group(1)!.replaceAll(',', '.'));
+        final parsedH = double.tryParse(match.group(2)!.replaceAll(',', '.'));
+        if (w == null && parsedW != null && parsedW >= 0.4 && parsedW <= 15.0) {
+          w = parsedW;
+        }
+        if (h == null && parsedH != null && parsedH >= 0.4 && parsedH <= 4.0) {
+          h = parsedH;
+        }
+      }
+    }
+    return (widthMeters: w, heightMeters: h);
+  }
+
+  /// Exact leaf outer width (mm) from clear opening between columns (`Anga_mm`):
+  /// - Dvivėriai: `(Anga_mm - 2 * Vyriai_mm - Vidurys_mm) / 2`
+  /// - Varteliai: `Anga_mm - Vyriai_mm - Vidurys_mm`
+  /// - Stumdomi: `Anga_mm`
+  static double computeLeafOuterWidthMm({
+    required double openingWidthMm,
+    required GateCuttingType gateType,
+    required double hingeGapMm,
+    required double centerGapMm,
+  }) {
+    switch (gateType) {
+      case GateCuttingType.doubleGate:
+        return math.max(
+          100.0,
+          (openingWidthMm - (2.0 * hingeGapMm) - centerGapMm) / 2.0,
+        );
+      case GateCuttingType.wicketGate:
+        return math.max(
+          100.0,
+          openingWidthMm - hingeGapMm - centerGapMm,
+        );
+      case GateCuttingType.slidingGate:
+        return math.max(100.0, openingWidthMm);
+    }
+  }
+
+  /// Detects the main frame profile width (mm) used in [estimate] & [cutParts].
+  static double detectFrameProfileWidthMm({
+    required Estimate estimate,
+    required List<CutPartSpec> cutParts,
+    required MetalsStore store,
+  }) {
+    for (final part in cutParts) {
+      if (part.role == CutPartRole.frameHorizontal ||
+          part.role == CutPartRole.frameVertical ||
+          part.role == CutPartRole.arch ||
+          part.category == CutPartCategory.frame) {
+        final name = store.findById(part.metalId)?.name ?? part.metalName;
+        return extractProfileWidthMm(name);
+      }
+    }
+    for (final line in estimate.metals) {
+      if (line.metalUnit == MetalUnit.meter) {
+        final name = store.findById(line.metalId)?.name ?? line.metalName;
+        final lower = name.toLowerCase();
+        if (lower.contains('vamzd') || lower.contains('profil')) {
+          return extractProfileWidthMm(name);
+        }
+      }
+    }
+    return 40.0;
+  }
+
+  /// Computes exact millimeter cut length (returned in meters, rounded to 0.001 m)
+  /// for a structural [CutPartSpec] based on opening width, clearances, profile width,
+  /// and 90° vs 45° welding joint.
+  static double resolvePartLengthMeters({
+    required CutPartSpec part,
+    required GateCuttingType gateType,
+    required FrameJointType jointType,
+    required double hingeGapMm,
+    required double centerGapMm,
+    required double frameProfileWidthMm,
+    double? openingWidthMeters,
+    double? openingHeightMeters,
+  }) {
+    if (part.role == CutPartRole.none ||
+        openingWidthMeters == null ||
+        openingWidthMeters <= 0.05) {
+      return part.lengthMeters;
+    }
+
+    final leafMm = computeLeafOuterWidthMm(
+      openingWidthMm: openingWidthMeters * 1000.0,
+      gateType: gateType,
+      hingeGapMm: hingeGapMm,
+      centerGapMm: centerGapMm,
+    );
+    final innerSpanMm = math.max(50.0, leafMm - (2.0 * frameProfileWidthMm));
+    final factor = part.archRiseFactor.clamp(1.0, 1.8);
+
+    double roundMm(double mm) => mm.round() / 1000.0;
+
+    switch (part.role) {
+      case CutPartRole.frameHorizontal:
+        final mm = jointType == FrameJointType.butt90 ? innerSpanMm : leafMm;
+        return roundMm(mm);
+      case CutPartRole.arch:
+        final baseMm =
+            jointType == FrameJointType.butt90 ? innerSpanMm : leafMm;
+        return roundMm(baseMm * factor);
+      case CutPartRole.crossbar:
+        // Internal crossbars sit between the vertical frame posts, so
+        // 2 * frameProfileWidthMm is always subtracted for both 90° and 45°.
+        return roundMm(innerSpanMm * factor);
+      case CutPartRole.frameVertical:
+        if (part.lengthMeters > 0.05) {
+          return (part.lengthMeters * 1000).round() / 1000.0;
+        }
+        if (openingHeightMeters != null && openingHeightMeters > 0.05) {
+          return (openingHeightMeters * 1000).round() / 1000.0;
+        }
+        return part.lengthMeters;
+      case CutPartRole.verticalBar:
+        if (part.lengthMeters > 0.05) {
+          return (part.lengthMeters * 1000).round() / 1000.0;
+        }
+        if (openingHeightMeters != null && openingHeightMeters > 0.05) {
+          final hMm = math.max(
+            50.0,
+            openingHeightMeters * 1000.0 - (2.0 * frameProfileWidthMm),
+          );
+          return roundMm(hMm);
+        }
+        return part.lengthMeters;
+      case CutPartRole.rail:
+      case CutPartRole.none:
+        return part.lengthMeters;
+    }
+  }
 
   static OrnamentType? matchOrnamentType(String metalId, String metalName) {
     for (final t in OrnamentType.values) {
@@ -314,6 +501,10 @@ class CuttingOptimizer {
     required MetalsStore store,
     double? stockLengthMeters,
     double? kerfMm,
+    GateCuttingType? gateType,
+    FrameJointType? jointType,
+    double? hingeGapMm,
+    double? centerGapMm,
   }) {
     final stockLen =
         (stockLengthMeters ?? estimate.cuttingSettings.stockLengthMeters)
@@ -321,12 +512,36 @@ class CuttingOptimizer {
     final kerf = (kerfMm ?? estimate.cuttingSettings.kerfMm).clamp(0.0, 20.0);
     final kerfM = kerf / 1000.0;
 
+    final effectiveGateType = gateType ??
+        estimate.cuttingSettings.gateType ??
+        GateCuttingType.inferFromTitle(estimate.title);
+    final effectiveJointType = jointType ?? estimate.cuttingSettings.jointType;
+    final effectiveHingeGapMm =
+        (hingeGapMm ?? estimate.cuttingSettings.hingeGapMm).clamp(0.0, 150.0);
+    final effectiveCenterGapMm =
+        (centerGapMm ?? estimate.cuttingSettings.centerGapMm).clamp(0.0, 150.0);
+
     // Failsafe: ensure every linear metal and ornament in estimate.metals is represented!
     final hydrated = hydrateMissingCutsAndOrnaments(
       estimate: estimate,
       store: store,
       stockLengthMeters: stockLen,
     );
+
+    final dims = inferOpeningDimensions(estimate);
+    final frameProfileMm = detectFrameProfileWidthMm(
+      estimate: estimate,
+      cutParts: hydrated.cutParts,
+      store: store,
+    );
+    final leafOuterWidthMm = dims.widthMeters != null
+        ? computeLeafOuterWidthMm(
+            openingWidthMm: dims.widthMeters! * 1000.0,
+            gateType: effectiveGateType,
+            hingeGapMm: effectiveHingeGapMm,
+            centerGapMm: effectiveCenterGapMm,
+          )
+        : null;
 
     // Group all linear cuts by metalId
     final groupedCuts = <String, List<PlacedCutPiece>>{};
@@ -345,16 +560,26 @@ class CuttingOptimizer {
       groupedCuts.putIfAbsent(metalId, () => []).add(piece);
     }
 
-    // 1. Structural, DI Foto, & failsafe cut parts
+    // 1. Structural, DI Foto, & failsafe cut parts (with live mm clearance & 90°/45° deduction!)
     for (final part in hydrated.cutParts) {
       final qty = math.max(1, part.quantity);
+      final resolvedLen = resolvePartLengthMeters(
+        part: part,
+        gateType: effectiveGateType,
+        jointType: effectiveJointType,
+        hingeGapMm: effectiveHingeGapMm,
+        centerGapMm: effectiveCenterGapMm,
+        frameProfileWidthMm: frameProfileMm,
+        openingWidthMeters: dims.widthMeters,
+        openingHeightMeters: dims.heightMeters,
+      );
       for (int i = 0; i < qty; i++) {
         addRawCut(
           metalId: part.metalId,
           metalName: part.metalName,
           piece: PlacedCutPiece(
             label: part.label,
-            lengthMeters: part.lengthMeters,
+            lengthMeters: resolvedLen,
             category: part.category,
           ),
         );
@@ -593,6 +818,13 @@ class CuttingOptimizer {
       overallWastePercent: overallWastePct,
       totalLinearPurchaseCostEur: totalLinearCost,
       totalBoughtElementsCostEur: totalBoughtCost,
+      gateType: effectiveGateType,
+      jointType: effectiveJointType,
+      hingeGapMm: effectiveHingeGapMm,
+      centerGapMm: effectiveCenterGapMm,
+      frameProfileWidthMm: frameProfileMm,
+      openingWidthMeters: dims.widthMeters,
+      leafOuterWidthMm: leafOuterWidthMm,
     );
   }
 

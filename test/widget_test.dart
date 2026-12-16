@@ -2205,6 +2205,319 @@ void main() {
     },
   );
 
+  test(
+    'Workshop cutting standards compute exact mm clearances & 90°/45° profile deductions for 2D & DI Foto',
+    () async {
+      await MetalsStore.instance.ensureLoaded();
+      final store = MetalsStore.instance;
+
+      // 1. SettingsService defaults & persistence for Gamybos standartai
+      final defaults = await SettingsService.loadAllSettings();
+      expect(defaults.defaultJointType, FrameJointType.butt90);
+      expect(defaults.defaultHingeGapMm, 25.0);
+      expect(defaults.defaultCenterGapMm, 20.0);
+
+      await SettingsService.saveAllSettings(
+        defaults.copyWith(
+          defaultJointType: FrameJointType.miter45,
+          defaultHingeGapMm: 30.0,
+          defaultCenterGapMm: 15.0,
+        ),
+      );
+      final customLoaded = await SettingsService.loadAllSettings();
+      expect(customLoaded.defaultJointType, FrameJointType.miter45);
+      expect(customLoaded.defaultHingeGapMm, 30.0);
+      expect(customLoaded.defaultCenterGapMm, 15.0);
+
+      // Reset back to workshop defaults (90°, 25 mm, 20 mm) for formula check
+      await SettingsService.saveAllSettings(
+        customLoaded.copyWith(
+          defaultJointType: FrameJointType.butt90,
+          defaultHingeGapMm: 25.0,
+          defaultCenterGapMm: 20.0,
+        ),
+      );
+
+      // 2. Profile width parsing & leaf outer width formulas
+      expect(CuttingOptimizer.extractProfileWidthMm('50x50x2 vamzdis'), 50.0);
+      expect(CuttingOptimizer.extractProfileWidthMm('60x40x2 vamzdis'), 40.0);
+      expect(
+        CuttingOptimizer.computeLeafOuterWidthMm(
+          openingWidthMm: 5200.0,
+          gateType: GateCuttingType.doubleGate,
+          hingeGapMm: 25.0,
+          centerGapMm: 20.0,
+        ),
+        closeTo(2565.0, 0.01),
+      );
+      expect(
+        CuttingOptimizer.computeLeafOuterWidthMm(
+          openingWidthMm: 1000.0,
+          gateType: GateCuttingType.wicketGate,
+          hingeGapMm: 25.0,
+          centerGapMm: 20.0,
+        ),
+        closeTo(955.0, 0.01),
+      );
+      expect(
+        CuttingOptimizer.computeLeafOuterWidthMm(
+          openingWidthMm: 4000.0,
+          gateType: GateCuttingType.slidingGate,
+          hingeGapMm: 25.0,
+          centerGapMm: 20.0,
+        ),
+        closeTo(4000.0, 0.01),
+      );
+
+      // 3. DI Foto JSON with structural `role` tags -> exact mm calculation in code!
+      final diJson = jsonEncode({
+        'candidates': [
+          {
+            'content': {
+              'parts': [
+                {
+                  'text': jsonEncode({
+                    'aprasymas': 'Dvivėriai kaltiniai vartai su arka.',
+                    'medziagos': [
+                      {
+                        'pavadinimas': '50x50x2 vamzdis',
+                        'kiekis': 5.0,
+                        'vienetas': 'm',
+                        'svoris_kg': 14.65,
+                        'kaina_eur': 19.05,
+                        'role': 'remo_horizontali',
+                        'detaliu_kiekis': 2,
+                      },
+                      {
+                        'pavadinimas': '50x50x2 vamzdis',
+                        'kiekis': 6.0,
+                        'vienetas': 'm',
+                        'svoris_kg': 17.58,
+                        'kaina_eur': 22.86,
+                        'role': 'remo_vertikali',
+                        'detaliu_kiekis': 4,
+                      },
+                      {
+                        'pavadinimas': '50x50x2 vamzdis',
+                        'kiekis': 5.1,
+                        'vienetas': 'm',
+                        'svoris_kg': 14.94,
+                        'kaina_eur': 19.43,
+                        'role': 'arka',
+                        'detaliu_kiekis': 2,
+                      },
+                      {
+                        'pavadinimas': 'Juosta 40x4',
+                        'kiekis': 5.0,
+                        'vienetas': 'm',
+                        'svoris_kg': 6.3,
+                        'kaina_eur': 8.2,
+                        'role': 'skersine',
+                        'detaliu_kiekis': 2,
+                      },
+                      {
+                        'pavadinimas': 'Kvadratas 12x12',
+                        'kiekis': 28.0,
+                        'vienetas': 'm',
+                        'svoris_kg': 31.64,
+                        'kaina_eur': 41.13,
+                        'role': 'strypas',
+                        'detaliu_kiekis': 20,
+                      },
+                    ],
+                    'darbo_kaina_nuo': 500.0,
+                    'darbo_kaina_iki': 700.0,
+                    'bendra_kaina_nuo': 610.0,
+                    'bendra_kaina_iki': 810.0,
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+      final parsed = GeminiPhotoService.parseGeminiResponse(diJson);
+      final estimate = parsed.toEstimate(
+        store: store,
+        widthMeters: 5.20,
+        heightMeters: 1.50,
+        notes: 'Dvivėriai vartai',
+      );
+
+      // No generic "DI atkarpa" labels!
+      expect(
+        estimate.cutParts.any((p) => p.label.contains('DI atkarpa')),
+        isFalse,
+      );
+
+      // 90° butt-welded (5200 - 2*25 - 20)/2 = 2565 mm -> - 2*50 mm = 2465 mm = 2.465 m
+      final plan90 = CuttingOptimizer.optimize(
+        estimate: estimate,
+        store: store,
+        gateType: GateCuttingType.doubleGate,
+        jointType: FrameJointType.butt90,
+        hingeGapMm: 25.0,
+        centerGapMm: 20.0,
+      );
+      expect(plan90.leafOuterWidthMm, closeTo(2565.0, 0.01));
+      expect(plan90.frameProfileWidthMm, closeTo(50.0, 0.01));
+
+      final cuts90 = plan90.profiles
+          .expand((p) => p.bars)
+          .expand((b) => b.cuts)
+          .toList();
+      final bottom90 = cuts90.firstWhere((c) => c.label == 'Rėmo apačia');
+      final side90 = cuts90.firstWhere((c) => c.label == 'Rėmo šonas');
+      final crossbar90 = cuts90.firstWhere((c) => c.label == 'Skersinė juosta');
+      final arch90 = cuts90.firstWhere((c) => c.label == 'Viršutinė arka');
+      expect(bottom90.lengthMeters, closeTo(2.465, 0.001));
+      expect(side90.lengthMeters, closeTo(1.500, 0.001));
+      expect(crossbar90.lengthMeters, closeTo(2.465, 0.001));
+      expect(arch90.lengthMeters, closeTo(2.550, 0.002));
+
+      // 45° miter: outer frame bottom becomes full leaf width 2.565 m,
+      // while internal crossbar STILL deducts 2*50 mm -> 2.465 m!
+      final plan45 = CuttingOptimizer.optimize(
+        estimate: estimate,
+        store: store,
+        gateType: GateCuttingType.doubleGate,
+        jointType: FrameJointType.miter45,
+        hingeGapMm: 25.0,
+        centerGapMm: 20.0,
+      );
+      final cuts45 = plan45.profiles
+          .expand((p) => p.bars)
+          .expand((b) => b.cuts)
+          .toList();
+      final bottom45 = cuts45.firstWhere((c) => c.label == 'Rėmo apačia');
+      final crossbar45 = cuts45.firstWhere((c) => c.label == 'Skersinė juosta');
+      expect(bottom45.lengthMeters, closeTo(2.565, 0.001));
+      expect(crossbar45.lengthMeters, closeTo(2.465, 0.001));
+    },
+  );
+
+  testWidgets(
+    'Pjovimo žiniaraštis displays Tarpai ir sujungimas block and recalculates 3-decimal mm cuts live on 90°/45° switch',
+    (WidgetTester tester) async {
+      await MetalsStore.instance.ensureLoaded();
+      final estimate = Estimate(
+        id: 'est_mm_live',
+        title: 'Dvivėriai vartai 5.2 x 1.5 m',
+        createdAt: DateTime(2026, 12, 16),
+        updatedAt: DateTime(2026, 12, 16),
+        metals: const [
+          EstimateMetalLine(
+            id: 'm1',
+            metalId: 'pipe_50x50x2',
+            metalName: '50x50x2 vamzdis',
+            weightPerUnit: 2.93,
+            pricePerUnit: 3.81,
+            unit: QuantityUnit.meters,
+            quantity: 11.0,
+          ),
+          EstimateMetalLine(
+            id: 'm2',
+            metalId: 'flat_40x4',
+            metalName: 'Juosta 40x4',
+            weightPerUnit: 1.26,
+            pricePerUnit: 1.64,
+            unit: QuantityUnit.meters,
+            quantity: 5.0,
+          ),
+        ],
+        cutParts: const [
+          CutPartSpec(
+            id: 'c1',
+            metalId: 'pipe_50x50x2',
+            metalName: '50x50x2 vamzdis',
+            lengthMeters: 2.465,
+            quantity: 2,
+            label: 'Rėmo apačia',
+            category: CutPartCategory.frame,
+            role: CutPartRole.frameHorizontal,
+          ),
+          CutPartSpec(
+            id: 'c2',
+            metalId: 'pipe_50x50x2',
+            metalName: '50x50x2 vamzdis',
+            lengthMeters: 1.500,
+            quantity: 4,
+            label: 'Rėmo šonas',
+            category: CutPartCategory.frame,
+            role: CutPartRole.frameVertical,
+          ),
+          CutPartSpec(
+            id: 'c3',
+            metalId: 'flat_40x4',
+            metalName: 'Juosta 40x4',
+            lengthMeters: 2.465,
+            quantity: 2,
+            label: 'Skersinė juosta',
+            category: CutPartCategory.underArchStrip,
+            role: CutPartRole.crossbar,
+          ),
+        ],
+        cuttingSettings: const EstimateCuttingSettings(
+          gateType: GateCuttingType.doubleGate,
+          jointType: FrameJointType.butt90,
+          hingeGapMm: 25.0,
+          centerGapMm: 20.0,
+          openingWidthMeters: 5.20,
+          openingHeightMeters: 1.50,
+          hasCustomWorkshopOverrides: true,
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PjovimoZiniarastisScreen(
+            estimate: estimate,
+            persistChanges: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Verify compact "Tarpai ir sujungimas" controls & live formula readout
+      expect(find.text('Tarpai ir sujungimas'), findsOneWidget);
+      expect(find.text('Varčia: 2565 mm · Prof.: 50 mm'), findsOneWidget);
+      expect(find.text('Dvivėriai'), findsOneWidget);
+      expect(find.text('Varteliai'), findsOneWidget);
+      expect(find.text('Stumdomi'), findsOneWidget);
+      expect(find.text('90°'), findsOneWidget);
+      expect(find.text('45°'), findsOneWidget);
+      expect(find.text('Vyriai: 25 mm'), findsOneWidget);
+      expect(find.text('Vidurys: 20 mm'), findsOneWidget);
+
+      // Switch to Pjovimo schema tab -> verify 3-decimal labels at 90°
+      await tester.tap(find.text('Pjovimo schema'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('2,465 m (Rėmo apačia)'), findsWidgets);
+      expect(find.text('1,500 m (Rėmo šonas)'), findsWidgets);
+
+      await tester.scrollUntilVisible(
+        find.text('2,465 m (Skersinė juosta)'),
+        180,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.text('2,465 m (Skersinė juosta)'), findsWidgets);
+
+      // Tap 45° -> Rėmo apačia recalculates live to 2,565 m, Skersinė juosta stays 2,465 m!
+      await tester.tap(find.text('45°'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('2,465 m (Skersinė juosta)'), findsWidgets);
+      await tester.scrollUntilVisible(
+        find.text('2,565 m (Rėmo apačia)'),
+        -180,
+        scrollable: find.byType(Scrollable).last,
+      );
+      expect(find.text('2,565 m (Rėmo apačia)'), findsWidgets);
+    },
+  );
+
   testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (
     WidgetTester tester,
   ) async {

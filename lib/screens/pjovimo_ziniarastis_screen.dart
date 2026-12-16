@@ -7,6 +7,7 @@ import '../models/metal_item.dart';
 import '../services/cutting_optimizer.dart';
 import '../services/estimate_storage.dart';
 import '../services/metals_store.dart';
+import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_version_badge.dart';
@@ -33,6 +34,11 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
   late Estimate _estimate;
   late double _stockLengthMeters;
   late double _kerfMm;
+  late GateCuttingType _gateType;
+  late FrameJointType _jointType;
+  late double _hingeGapMm;
+  late double _centerGapMm;
+  late bool _hasCustomWorkshopOverrides;
   late Set<String> _completedBarKeys;
   late List<CutPartSpec> _cutParts;
   late List<EstimateOrnamentSpec> _ornamentSpecs;
@@ -44,10 +50,23 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
     super.initState();
     _metalsStore.ensureLoaded();
     _estimate = widget.estimate;
-    _stockLengthMeters = widget.estimate.cuttingSettings.stockLengthMeters;
-    _kerfMm = widget.estimate.cuttingSettings.kerfMm;
-    _completedBarKeys =
-        Set<String>.from(widget.estimate.cuttingSettings.completedBarKeys);
+    final cs = widget.estimate.cuttingSettings;
+    final defaults = SettingsService.settingsNotifier.value;
+
+    _stockLengthMeters = cs.stockLengthMeters;
+    _kerfMm = cs.kerfMm;
+    _gateType = cs.gateType ?? GateCuttingType.inferFromTitle(widget.estimate.title);
+    _hasCustomWorkshopOverrides = cs.hasCustomWorkshopOverrides;
+
+    final useSavedWorkshop = cs.hasCustomWorkshopOverrides ||
+        cs.jointType != FrameJointType.butt90 ||
+        (cs.hingeGapMm - 25.0).abs() > 0.01 ||
+        (cs.centerGapMm - 20.0).abs() > 0.01;
+    _jointType = useSavedWorkshop ? cs.jointType : defaults.defaultJointType;
+    _hingeGapMm = useSavedWorkshop ? cs.hingeGapMm : defaults.defaultHingeGapMm;
+    _centerGapMm =
+        useSavedWorkshop ? cs.centerGapMm : defaults.defaultCenterGapMm;
+    _completedBarKeys = Set<String>.from(cs.completedBarKeys);
 
     final hydrated = CuttingOptimizer.hydrateMissingCutsAndOrnaments(
       estimate: widget.estimate,
@@ -63,10 +82,15 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
       updatedAt: DateTime.now(),
       cutParts: List<CutPartSpec>.from(_cutParts),
       ornamentSpecs: List<EstimateOrnamentSpec>.from(_ornamentSpecs),
-      cuttingSettings: EstimateCuttingSettings(
+      cuttingSettings: _estimate.cuttingSettings.copyWith(
         stockLengthMeters: _stockLengthMeters,
         kerfMm: _kerfMm,
         completedBarKeys: _completedBarKeys.toList(),
+        gateType: _gateType,
+        jointType: _jointType,
+        hingeGapMm: _hingeGapMm,
+        centerGapMm: _centerGapMm,
+        hasCustomWorkshopOverrides: _hasCustomWorkshopOverrides,
       ),
     );
   }
@@ -90,6 +114,40 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
     final clamped = value.clamp(0.0, 20.0);
     setState(() {
       _kerfMm = (clamped * 10).round() / 10.0;
+    });
+    _persistState();
+  }
+
+  void _updateGateType(GateCuttingType next) {
+    setState(() {
+      _gateType = next;
+      _hasCustomWorkshopOverrides = true;
+    });
+    _persistState();
+  }
+
+  void _updateJointType(FrameJointType next) {
+    setState(() {
+      _jointType = next;
+      _hasCustomWorkshopOverrides = true;
+    });
+    _persistState();
+  }
+
+  void _updateHingeGapMm(double value) {
+    final clamped = value.clamp(0.0, 150.0);
+    setState(() {
+      _hingeGapMm = (clamped * 10).round() / 10.0;
+      _hasCustomWorkshopOverrides = true;
+    });
+    _persistState();
+  }
+
+  void _updateCenterGapMm(double value) {
+    final clamped = value.clamp(0.0, 150.0);
+    setState(() {
+      _centerGapMm = (clamped * 10).round() / 10.0;
+      _hasCustomWorkshopOverrides = true;
     });
     _persistState();
   }
@@ -182,6 +240,40 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
     );
     if (picked != null && mounted) {
       _updateKerfMm(picked);
+    }
+  }
+
+  Future<void> _openHingeGapDialog() async {
+    final picked = await showDialog<double>(
+      context: context,
+      builder: (context) => _NumberInputDialog(
+        title: 'Tarpas prie vyrių',
+        label: 'Tarpas vienai pusei (mm)',
+        unitLabel: 'mm',
+        initialValue: formatCompactNumber(_hingeGapMm),
+        minValue: 0.0,
+        maxValue: 150.0,
+      ),
+    );
+    if (picked != null && mounted) {
+      _updateHingeGapMm(picked);
+    }
+  }
+
+  Future<void> _openCenterGapDialog() async {
+    final picked = await showDialog<double>(
+      context: context,
+      builder: (context) => _NumberInputDialog(
+        title: 'Vidurinis / spynos tarpas',
+        label: 'Tarpas (mm)',
+        unitLabel: 'mm',
+        initialValue: formatCompactNumber(_centerGapMm),
+        minValue: 0.0,
+        maxValue: 150.0,
+      ),
+    );
+    if (picked != null && mounted) {
+      _updateCenterGapMm(picked);
     }
   }
 
@@ -291,6 +383,26 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
                                   const SizedBox(height: 8),
                               itemBuilder: (context, i) {
                                 final part = _cutParts[i];
+                                final dims = CuttingOptimizer.inferOpeningDimensions(
+                                  _buildUpdatedEstimate(),
+                                );
+                                final frameMm =
+                                    CuttingOptimizer.detectFrameProfileWidthMm(
+                                  estimate: _buildUpdatedEstimate(),
+                                  cutParts: _cutParts,
+                                  store: _metalsStore,
+                                );
+                                final resolvedLen =
+                                    CuttingOptimizer.resolvePartLengthMeters(
+                                  part: part,
+                                  gateType: _gateType,
+                                  jointType: _jointType,
+                                  hingeGapMm: _hingeGapMm,
+                                  centerGapMm: _centerGapMm,
+                                  frameProfileWidthMm: frameMm,
+                                  openingWidthMeters: dims.widthMeters,
+                                  openingHeightMeters: dims.heightMeters,
+                                );
                                 return Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 12,
@@ -317,7 +429,7 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
                                                 CrossAxisAlignment.start,
                                             children: [
                                               Text(
-                                                '${formatDecimal(part.lengthMeters)} m × ${part.quantity} vnt. · ${part.label}',
+                                                '${formatDecimal(resolvedLen, decimals: 3)} m × ${part.quantity} vnt. · ${part.label}',
                                                 style: const TextStyle(
                                                   fontSize: 13.5,
                                                   fontWeight: FontWeight.w700,
@@ -392,6 +504,10 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
       store: _metalsStore,
       stockLengthMeters: _stockLengthMeters,
       kerfMm: _kerfMm,
+      gateType: _gateType,
+      jointType: _jointType,
+      hingeGapMm: _hingeGapMm,
+      centerGapMm: _centerGapMm,
     );
 
     final isStock6 = (_stockLengthMeters - 6.0).abs() < 0.01;
@@ -498,6 +614,119 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
                               ),
                             ),
                           ],
+                        ),
+                        const SizedBox(height: 8),
+
+                        // Kompaktiškas blokas „Tarpai ir sujungimas“
+                        Container(
+                          padding: const EdgeInsets.fromLTRB(9, 7, 9, 7),
+                          decoration: BoxDecoration(
+                            color: AppColors.background,
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  const Text(
+                                    'Tarpai ir sujungimas',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                  if (result.leafOuterWidthMm != null) ...[
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Varčia: ${result.leafOuterWidthMm!.round()} mm · Prof.: ${formatCompactNumber(result.frameProfileWidthMm)} mm',
+                                        textAlign: TextAlign.end,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.accent,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 5,
+                                runSpacing: 5,
+                                crossAxisAlignment: WrapCrossAlignment.center,
+                                children: [
+                                  for (final gt in GateCuttingType.values)
+                                    _SettingPill(
+                                      label: gt.label,
+                                      selected: _gateType == gt,
+                                      onTap: () => _updateGateType(gt),
+                                    ),
+                                  const SizedBox(width: 2),
+                                  for (final jt in FrameJointType.values)
+                                    _SettingPill(
+                                      label: jt.shortLabel,
+                                      selected: _jointType == jt,
+                                      onTap: () => _updateJointType(jt),
+                                    ),
+                                  InkWell(
+                                    onTap: _openHingeGapDialog,
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.surfaceElevated,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border:
+                                            Border.all(color: AppColors.border),
+                                      ),
+                                      child: Text(
+                                        'Vyriai: ${formatCompactNumber(_hingeGapMm)} mm',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  InkWell(
+                                    onTap: _openCenterGapDialog,
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.surfaceElevated,
+                                        borderRadius: BorderRadius.circular(8),
+                                        border:
+                                            Border.all(color: AppColors.border),
+                                      ),
+                                      child: Text(
+                                        'Vidurys: ${formatCompactNumber(_centerGapMm)} mm',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
                         ),
                         const SizedBox(height: 8),
                         Wrap(
@@ -1232,7 +1461,7 @@ class _StockBarCard extends StatelessWidget {
                       ),
                     ),
                   Text(
-                    'likutis ${formatDecimal(bar.remainderMeters)} m',
+                    'likutis ${formatDecimal(bar.remainderMeters, decimals: 3)} m',
                     style: const TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
@@ -1266,7 +1495,10 @@ class _StockBarCard extends StatelessWidget {
                               i,
                             ),
                             child: Text(
-                              formatDecimal(bar.cuts[i].lengthMeters),
+                              formatDecimal(
+                                bar.cuts[i].lengthMeters,
+                                decimals: 3,
+                              ),
                               maxLines: 1,
                               overflow: TextOverflow.clip,
                               style: const TextStyle(
@@ -1288,7 +1520,10 @@ class _StockBarCard extends StatelessWidget {
                             color: const Color(0xFF262E3A),
                             child: Text(
                               bar.remainderMeters >= 0.35
-                                  ? formatDecimal(bar.remainderMeters)
+                                  ? formatDecimal(
+                                      bar.remainderMeters,
+                                      decimals: 3,
+                                    )
                                   : '',
                               maxLines: 1,
                               overflow: TextOverflow.clip,
@@ -1345,7 +1580,7 @@ class _StockBarCard extends StatelessWidget {
                           ),
                           const SizedBox(width: 5),
                           Text(
-                            '${formatDecimal(bar.cuts[i].lengthMeters)} m (${bar.cuts[i].label})',
+                            '${formatDecimal(bar.cuts[i].lengthMeters, decimals: 3)} m (${bar.cuts[i].label})',
                             style: const TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.w600,

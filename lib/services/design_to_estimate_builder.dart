@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../models/cutting_plan.dart';
 import '../models/design_config.dart';
 import '../models/estimate.dart';
@@ -5,6 +7,7 @@ import '../models/metal_item.dart';
 import '../models/ornament.dart';
 import '../models/placed_metal.dart';
 import '../services/metals_store.dart';
+import '../services/settings_service.dart';
 
 class GroupedPlacedMetal {
   const GroupedPlacedMetal({
@@ -103,6 +106,8 @@ class DesignToEstimateBuilder {
       required String label,
       required CutPartCategory category,
       int quantity = 1,
+      CutPartRole role = CutPartRole.none,
+      double archRiseFactor = 1.0,
     }) {
       final rounded = (lengthMeters * 1000).round() / 1000.0;
       if (rounded <= 0.005 || quantity <= 0) {
@@ -118,6 +123,8 @@ class DesignToEstimateBuilder {
           label: label,
           quantity: quantity,
           category: category,
+          role: role,
+          archRiseFactor: archRiseFactor,
         ),
       );
     }
@@ -176,13 +183,51 @@ class DesignToEstimateBuilder {
           standardLengthMeters: frameMetal.standardLengthMeters,
         );
 
+        final rawLeafSpan = config.template.hasTwoLeaves
+            ? math.max(0.2, (config.widthMeters - DesignConfig.doubleGateCenterGapMeters) / 2.0)
+            : math.max(0.2, config.widthMeters);
+
         for (final seg in summary.frameSegments) {
+          final lowerLabel = seg.label.toLowerCase();
+          CutPartRole segRole = CutPartRole.none;
+          double riseFactor = 1.0;
+          String cleanLabel = seg.label;
+
+          if (lowerLabel.contains('apačia')) {
+            segRole = CutPartRole.frameHorizontal;
+          } else if (lowerLabel.contains('viršus')) {
+            if (config.isTopCurved) {
+              segRole = CutPartRole.arch;
+              riseFactor =
+                  math.max(1.0, seg.lengthMeters / rawLeafSpan);
+              cleanLabel = lowerLabel.contains('kairė')
+                  ? 'Viršutinė arka (kairė)'
+                  : lowerLabel.contains('dešinė')
+                      ? 'Viršutinė arka (dešinė)'
+                      : 'Viršutinė arka';
+            } else {
+              segRole = CutPartRole.frameHorizontal;
+            }
+          } else if (lowerLabel.contains('atsvaros')) {
+            segRole = CutPartRole.none;
+          } else if (lowerLabel.contains('kraštas') ||
+              lowerLabel.contains('statramstis')) {
+            segRole = CutPartRole.frameVertical;
+            if (lowerLabel.contains('kairys')) {
+              cleanLabel = 'Rėmo šonas (kairė)';
+            } else if (lowerLabel.contains('dešinys')) {
+              cleanLabel = 'Rėmo šonas (dešinė)';
+            }
+          }
+
           addCutPart(
             metalId: frameMetal.id,
             metalName: frameMetal.name,
             lengthMeters: seg.lengthMeters,
-            label: seg.label,
+            label: cleanLabel,
             category: CutPartCategory.frame,
+            role: segRole,
+            archRiseFactor: riseFactor,
           );
         }
         if (config.template.isSlidingGate &&
@@ -194,6 +239,7 @@ class DesignToEstimateBuilder {
             lengthMeters: summary.cantileverRailLengthMeters,
             label: 'Apatinis bėgis',
             category: CutPartCategory.rail,
+            role: CutPartRole.rail,
           );
         }
       }
@@ -215,6 +261,7 @@ class DesignToEstimateBuilder {
             lengthMeters: summary.verticalBars[i].lengthMeters,
             label: 'Strypas #${i + 1}',
             category: CutPartCategory.verticalBar,
+            role: CutPartRole.verticalBar,
           );
         }
       }
@@ -236,6 +283,7 @@ class DesignToEstimateBuilder {
             lengthMeters: summary.cantileverRailLengthMeters,
             label: 'Gembinis bėgis',
             category: CutPartCategory.rail,
+            role: CutPartRole.rail,
           );
         }
 
@@ -272,13 +320,29 @@ class DesignToEstimateBuilder {
           meters: summary.underArchStripLengthMeters,
           standardLengthMeters: stripItem?.standardLengthMeters ?? 6.0,
         );
+        final straightStripSpan = config.template.hasTwoLeaves
+            ? math.max(
+                0.2,
+                (config.widthMeters - DesignConfig.doubleGateCenterGapMeters) /
+                        2.0 -
+                    (2.0 * DesignConfig.frameProfileThicknessMeters),
+              )
+            : math.max(
+                0.2,
+                config.widthMeters -
+                    (2.0 * DesignConfig.frameProfileThicknessMeters),
+              );
         for (final seg in summary.underArchStripSegments) {
+          final riseFactor =
+              math.max(1.0, seg.lengthMeters / straightStripSpan);
           addCutPart(
             metalId: stripId,
             metalName: stripName,
             lengthMeters: seg.lengthMeters,
-            label: seg.label,
+            label: seg.label.replaceFirst('Juosta', 'Skersinė juosta'),
             category: CutPartCategory.underArchStrip,
+            role: CutPartRole.crossbar,
+            archRiseFactor: riseFactor,
           );
         }
       }
@@ -378,6 +442,17 @@ class DesignToEstimateBuilder {
       );
     }
 
+    final workshopDefaults = SettingsService.settingsNotifier.value;
+    final inferredGateType = switch (config.template) {
+      DesignTemplate.doubleGate => GateCuttingType.doubleGate,
+      DesignTemplate.slidingGate => GateCuttingType.slidingGate,
+      DesignTemplate.wicketGate ||
+      DesignTemplate.fenceSegment ||
+      DesignTemplate.balconyRailing =>
+        GateCuttingType.wicketGate,
+      DesignTemplate.blankSheet => null,
+    };
+
     return Estimate(
       id: 'est_$baseTs',
       title: buildTitle(config),
@@ -387,6 +462,18 @@ class DesignToEstimateBuilder {
       wastePercent: 10.0,
       cutParts: cutParts,
       ornamentSpecs: ornamentSpecs,
+      cuttingSettings: EstimateCuttingSettings(
+        gateType: inferredGateType,
+        jointType: workshopDefaults.defaultJointType,
+        hingeGapMm: workshopDefaults.defaultHingeGapMm,
+        centerGapMm: workshopDefaults.defaultCenterGapMm,
+        openingWidthMeters:
+            config.template.isBlankSheet ? null : config.widthMeters,
+        openingHeightMeters:
+            config.template.isBlankSheet ? null : config.heightMeters,
+        tailLengthMeters:
+            config.template.isSlidingGate ? config.tailLengthMeters : null,
+      ),
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -8,6 +9,7 @@ import '../models/cutting_plan.dart';
 import '../models/estimate.dart';
 import '../models/metal_item.dart';
 import '../models/ornament.dart';
+import 'cutting_optimizer.dart';
 import 'metals_store.dart';
 import 'settings_service.dart';
 
@@ -29,6 +31,8 @@ class DiPhotoMaterial {
     required this.weightKg,
     required this.costEur,
     this.cutLengthsMeters = const [],
+    this.role = CutPartRole.none,
+    this.pieceCount,
   });
 
   final String name;
@@ -40,12 +44,19 @@ class DiPhotoMaterial {
   /// Optional preliminary individual cut lengths in meters (e.g. [2.0, 2.0, 1.3, 1.3]).
   final List<double> cutLengthsMeters;
 
+  /// Structural part role (`remo_horizontali`, `remo_vertikali`, `skersine`, `arka`, `strypas`, `begis`).
+  final CutPartRole role;
+
+  /// Optional piece count for this role (e.g., 2 bottom rails, 4 vertical posts, 24 bars).
+  final int? pieceCount;
+
   factory DiPhotoMaterial.fromJson(Map<String, dynamic> json) {
     final rawCuts = json['atkarpos'] as List<dynamic>? ?? const [];
     final cuts = rawCuts
         .map(_toDouble)
         .where((v) => v > 0.02 && v <= 24.0)
         .toList();
+    final rawPieceCount = (json['detaliu_kiekis'] as num?)?.toInt();
 
     return DiPhotoMaterial(
       name: (json['pavadinimas'] as String?)?.trim() ?? 'Metalas',
@@ -54,6 +65,9 @@ class DiPhotoMaterial {
       weightKg: _toDouble(json['svoris_kg']),
       costEur: _toDouble(json['kaina_eur']),
       cutLengthsMeters: cuts,
+      role: CutPartRole.fromApiOrName(json['role'] as String?),
+      pieceCount:
+          (rawPieceCount != null && rawPieceCount > 0) ? rawPieceCount : null,
     );
   }
 }
@@ -131,9 +145,74 @@ class DiPhotoAnalysisResult {
           (i) => i.unit == MetalUnit.meter,
           orElse: () => store.items.first,
         );
+
+    final workshop = SettingsService.settingsNotifier.value;
+    final gateType = GateCuttingType.inferFromTitle('$notes $description');
+
+    // Determine main frame profile width (mm) from frame-role material or first tube
+    double frameProfileWidthMm = 40.0;
+    for (final mat in materials) {
+      final matched = _matchCatalogItem(store, mat.name);
+      final resolvedName = matched?.name ?? mat.name;
+      if (mat.role == CutPartRole.frameHorizontal ||
+          mat.role == CutPartRole.frameVertical ||
+          mat.role == CutPartRole.arch) {
+        frameProfileWidthMm =
+            CuttingOptimizer.extractProfileWidthMm(resolvedName);
+        break;
+      }
+      final lower = resolvedName.toLowerCase();
+      if (lower.contains('vamzd') || lower.contains('profil')) {
+        frameProfileWidthMm =
+            CuttingOptimizer.extractProfileWidthMm(resolvedName);
+      }
+    }
+
+    final leafOuterMm = CuttingOptimizer.computeLeafOuterWidthMm(
+      openingWidthMm: widthMeters * 1000.0,
+      gateType: gateType,
+      hingeGapMm: workshop.defaultHingeGapMm,
+      centerGapMm: workshop.defaultCenterGapMm,
+    );
+    final innerSpanMm = math.max(50.0, leafOuterMm - 2.0 * frameProfileWidthMm);
+
     int seq = 0;
     int cutSeq = 0;
     int ornSeq = 0;
+
+    CutPartCategory categoryForRole(CutPartRole role) => switch (role) {
+          CutPartRole.frameHorizontal ||
+          CutPartRole.frameVertical ||
+          CutPartRole.arch =>
+            CutPartCategory.frame,
+          CutPartRole.crossbar => CutPartCategory.underArchStrip,
+          CutPartRole.verticalBar => CutPartCategory.verticalBar,
+          CutPartRole.rail => CutPartCategory.rail,
+          CutPartRole.none => CutPartCategory.custom,
+        };
+
+    int defaultPieceCountForRole(CutPartRole role, double totalMeters) {
+      switch (role) {
+        case CutPartRole.frameHorizontal:
+          return gateType == GateCuttingType.doubleGate ? 2 : 1;
+        case CutPartRole.arch:
+          return gateType == GateCuttingType.doubleGate ? 2 : 1;
+        case CutPartRole.frameVertical:
+          return gateType == GateCuttingType.doubleGate ? 4 : 2;
+        case CutPartRole.crossbar:
+          return gateType == GateCuttingType.doubleGate ? 2 : 1;
+        case CutPartRole.verticalBar:
+          final estBarH = math.max(
+            0.3,
+            heightMeters - (2.0 * frameProfileWidthMm / 1000.0),
+          );
+          return math.max(1, (totalMeters / estBarH).round());
+        case CutPartRole.rail:
+          return 1;
+        case CutPartRole.none:
+          return 1;
+      }
+    }
 
     for (final mat in materials) {
       seq++;
@@ -158,50 +237,223 @@ class DiPhotoAnalysisResult {
       final metalId = matched?.id ?? 'di_custom_$seq';
       final metalName = matched?.name ?? mat.name;
 
-      lines.add(
-        EstimateMetalLine(
-          id: 'di_line_${baseTs}_$seq',
-          metalId: metalId,
-          metalName: metalName,
-          metalUnit: parsedMetalUnit,
-          weightPerUnit: weightPerUnit,
-          pricePerUnit: pricePerUnit,
-          unit: qtyUnit,
-          quantity: (mat.quantity * 100).round() / 100.0,
-          pieceLengthMeters: matched?.standardLengthMeters ?? 6.0,
-        ),
-      );
+      // Merge linear lines that share the same metalId (e.g. when AI splits
+      // one frame tube into separate remo_horizontali + remo_vertikali + arka entries)
+      final existingIdx = parsedMetalUnit == MetalUnit.meter
+          ? lines.indexWhere(
+              (l) => l.metalId == metalId && l.unit == QuantityUnit.meters,
+            )
+          : -1;
+      if (existingIdx >= 0) {
+        final existing = lines[existingIdx];
+        lines[existingIdx] = existing.copyWith(
+          quantity: ((existing.quantity + mat.quantity) * 100).round() / 100.0,
+        );
+      } else {
+        lines.add(
+          EstimateMetalLine(
+            id: 'di_line_${baseTs}_$seq',
+            metalId: metalId,
+            metalName: metalName,
+            metalUnit: parsedMetalUnit,
+            weightPerUnit: weightPerUnit,
+            pricePerUnit: pricePerUnit,
+            unit: qtyUnit,
+            quantity: (mat.quantity * 100).round() / 100.0,
+            pieceLengthMeters: matched?.standardLengthMeters ?? 6.0,
+          ),
+        );
+      }
 
-      // Save linear cut parts (either AI-provided `atkarpos` or auto-chunked fallback)
+      // Build exact millimeter CutPartSpecs with clear workshop labels (no generic "DI atkarpa"!)
       if (parsedMetalUnit == MetalUnit.meter && mat.quantity > 0.01) {
-        if (mat.cutLengthsMeters.isNotEmpty) {
-          // Group identical rounded lengths cleanly
+        if (mat.role != CutPartRole.none) {
+          final qty = mat.pieceCount ??
+              (mat.cutLengthsMeters.isNotEmpty
+                  ? mat.cutLengthsMeters.length
+                  : defaultPieceCountForRole(mat.role, mat.quantity));
+
+          double riseFactor = 1.0;
+          if (mat.role == CutPartRole.arch) {
+            if (mat.cutLengthsMeters.isNotEmpty) {
+              final avgArchMm =
+                  (mat.cutLengthsMeters.reduce((a, b) => a + b) /
+                          mat.cutLengthsMeters.length) *
+                      1000.0;
+              final baseMm = workshop.defaultJointType == FrameJointType.butt90
+                  ? innerSpanMm
+                  : leafOuterMm;
+              riseFactor = (avgArchMm / math.max(100.0, baseMm))
+                  .clamp(1.015, 1.35);
+            } else {
+              riseFactor = 1.0345;
+            }
+          }
+
+          if (mat.role == CutPartRole.verticalBar &&
+              mat.cutLengthsMeters.length >= 2) {
+            // Preserve individual varying bar lengths (e.g. under an arch)
+            final grouped = <double, int>{};
+            for (final len in mat.cutLengthsMeters) {
+              final rounded = (len * 1000).round() / 1000.0;
+              grouped[rounded] = (grouped[rounded] ?? 0) + 1;
+            }
+            for (final entry in grouped.entries) {
+              cutSeq++;
+              cutParts.add(
+                CutPartSpec(
+                  id: 'di_cut_${baseTs}_$cutSeq',
+                  metalId: metalId,
+                  metalName: metalName,
+                  lengthMeters: entry.key,
+                  quantity: entry.value,
+                  label: 'Strypas',
+                  category: CutPartCategory.verticalBar,
+                  role: CutPartRole.verticalBar,
+                ),
+              );
+            }
+          } else {
+            final baseSpec = CutPartSpec(
+              id: 'tmp',
+              metalId: metalId,
+              metalName: metalName,
+              lengthMeters: mat.role == CutPartRole.frameVertical
+                  ? heightMeters
+                  : mat.role == CutPartRole.verticalBar
+                      ? math.max(
+                          0.1,
+                          (heightMeters * 1000.0 - 2.0 * frameProfileWidthMm) /
+                              1000.0,
+                        )
+                      : mat.role == CutPartRole.rail
+                          ? (mat.cutLengthsMeters.isNotEmpty
+                              ? mat.cutLengthsMeters.first
+                              : mat.quantity)
+                          : 0.0,
+              label: mat.role.defaultWorkshopLabel,
+              quantity: qty,
+              category: categoryForRole(mat.role),
+              role: mat.role,
+              archRiseFactor: riseFactor,
+            );
+
+            final exactLen = CuttingOptimizer.resolvePartLengthMeters(
+              part: baseSpec,
+              gateType: gateType,
+              jointType: workshop.defaultJointType,
+              hingeGapMm: workshop.defaultHingeGapMm,
+              centerGapMm: workshop.defaultCenterGapMm,
+              frameProfileWidthMm: frameProfileWidthMm,
+              openingWidthMeters: widthMeters,
+              openingHeightMeters: heightMeters,
+            );
+
+            // For straight double-gate frames with 4 horizontal rails, label 2 as bottom & 2 as top
+            if (mat.role == CutPartRole.frameHorizontal &&
+                gateType == GateCuttingType.doubleGate &&
+                qty == 4) {
+              cutSeq++;
+              cutParts.add(
+                baseSpec.copyWith(
+                  id: 'di_cut_${baseTs}_$cutSeq',
+                  lengthMeters: exactLen,
+                  quantity: 2,
+                  label: 'Rėmo apačia',
+                ),
+              );
+              cutSeq++;
+              cutParts.add(
+                baseSpec.copyWith(
+                  id: 'di_cut_${baseTs}_$cutSeq',
+                  lengthMeters: exactLen,
+                  quantity: 2,
+                  label: 'Rėmo viršus',
+                ),
+              );
+            } else {
+              cutSeq++;
+              cutParts.add(
+                baseSpec.copyWith(
+                  id: 'di_cut_${baseTs}_$cutSeq',
+                  lengthMeters: exactLen,
+                  quantity: qty,
+                  label: mat.role.defaultWorkshopLabel,
+                ),
+              );
+            }
+          }
+        } else if (mat.cutLengthsMeters.isNotEmpty) {
+          // Fallback for responses without explicit `role`: classify by profile & length
+          final lowerName = metalName.toLowerCase();
+          final isFlat = lowerName.contains('juost') || lowerName.contains('kampuot');
+          final isBar = lowerName.contains('kvadrat') ||
+              lowerName.contains('apval') ||
+              lowerName.contains('15x15') ||
+              lowerName.contains('20x20');
+          final isRail = lowerName.contains('c-profil') || lowerName.contains('bėg');
+
           final grouped = <double, int>{};
           for (final len in mat.cutLengthsMeters) {
-            final rounded = (len * 100).round() / 100.0;
+            final rounded = (len * 1000).round() / 1000.0;
             grouped[rounded] = (grouped[rounded] ?? 0) + 1;
           }
           for (final entry in grouped.entries) {
-            cutSeq++;
-            cutParts.add(
-              CutPartSpec(
-                id: 'di_cut_${baseTs}_$cutSeq',
-                metalId: metalId,
-                metalName: metalName,
-                lengthMeters: entry.key,
-                quantity: entry.value,
-                label: 'DI atkarpa',
-                category: CutPartCategory.custom,
-              ),
+            CutPartRole inferredRole = CutPartRole.none;
+            String label = 'Rėmo detalė';
+            if (isRail) {
+              inferredRole = CutPartRole.rail;
+              label = 'Gembinis bėgis';
+            } else if (isFlat) {
+              inferredRole = CutPartRole.crossbar;
+              label = 'Skersinė juosta';
+            } else if (isBar) {
+              inferredRole = CutPartRole.verticalBar;
+              label = 'Strypas';
+            } else if ((entry.key - heightMeters).abs() <= 0.18) {
+              inferredRole = CutPartRole.frameVertical;
+              label = 'Rėmo šonas';
+            } else if ((entry.key - (leafOuterMm / 1000.0)).abs() <= 0.35) {
+              inferredRole = CutPartRole.frameHorizontal;
+              label = 'Rėmo apačia';
+            }
+
+            final candidate = CutPartSpec(
+              id: 'di_cut_${baseTs}_${cutSeq + 1}',
+              metalId: metalId,
+              metalName: metalName,
+              lengthMeters: entry.key,
+              quantity: entry.value,
+              label: label,
+              category: categoryForRole(inferredRole),
+              role: inferredRole,
             );
+            final exactLen = CuttingOptimizer.resolvePartLengthMeters(
+              part: candidate,
+              gateType: gateType,
+              jointType: workshop.defaultJointType,
+              hingeGapMm: workshop.defaultHingeGapMm,
+              centerGapMm: workshop.defaultCenterGapMm,
+              frameProfileWidthMm: frameProfileWidthMm,
+              openingWidthMeters: widthMeters,
+              openingHeightMeters: heightMeters,
+            );
+            cutSeq++;
+            cutParts.add(candidate.copyWith(lengthMeters: exactLen));
           }
         } else {
           final fallbackChunk =
               heightMeters >= 0.6 && heightMeters <= 2.5 ? heightMeters : 2.0;
-          final chunk = (fallbackChunk * 100).round() / 100.0;
+          final chunk = (fallbackChunk * 1000).round() / 1000.0;
           final fullCount = (mat.quantity / chunk).floor();
           final remainder =
-              ((mat.quantity - fullCount * chunk) * 100).round() / 100.0;
+              ((mat.quantity - fullCount * chunk) * 1000).round() / 1000.0;
+          final lowerName = metalName.toLowerCase();
+          final fallbackLabel = lowerName.contains('juost')
+              ? 'Skersinė juosta'
+              : (lowerName.contains('kvadrat') || lowerName.contains('apval'))
+                  ? 'Strypas'
+                  : 'Rėmo detalė';
           if (fullCount > 0) {
             cutSeq++;
             cutParts.add(
@@ -211,7 +463,7 @@ class DiPhotoAnalysisResult {
                 metalName: metalName,
                 lengthMeters: chunk,
                 quantity: fullCount,
-                label: 'DI atkarpa',
+                label: fallbackLabel,
                 category: CutPartCategory.custom,
               ),
             );
@@ -225,7 +477,7 @@ class DiPhotoAnalysisResult {
                 metalName: metalName,
                 lengthMeters: remainder,
                 quantity: 1,
-                label: 'DI likutis',
+                label: '$fallbackLabel (likutis)',
                 category: CutPartCategory.custom,
               ),
             );
@@ -271,6 +523,14 @@ class DiPhotoAnalysisResult {
       laborCost: averageLaborCostEur,
       cutParts: cutParts,
       ornamentSpecs: ornamentSpecs,
+      cuttingSettings: EstimateCuttingSettings(
+        gateType: gateType,
+        jointType: workshop.defaultJointType,
+        hingeGapMm: workshop.defaultHingeGapMm,
+        centerGapMm: workshop.defaultCenterGapMm,
+        openingWidthMeters: widthMeters,
+        openingHeightMeters: heightMeters,
+      ),
     );
   }
 
@@ -418,7 +678,7 @@ Nurodymai atsakymui:
 3. `darbo_kaina_nuo` ir `darbo_kaina_iki` – realistiška Lietuvos kalvio gamybos darbo kaina eurais (įvertinus virinimą, šlifavimą, ornamentų sudėtingumą ir montavimo paruošimą).
 4. `bendra_kaina_nuo` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_nuo`.
 5. `bendra_kaina_iki` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_iki`.
-6. Kiekvienam linijiniam metalui (matuojamam metrais `m`), masyve `atkarpos` grąžink preliminarius atskirų atkarpų ilgius metrais (pvz., rėmui `[2.0, 2.0, 1.8, 1.8]`, strypams `[1.7, 1.7, ...]`), kad jų suma atitiktų `kiekis`. Vienetiniams elementams `atkarpos` palik tuščią `[]`.
+6. Kiekvienam linijiniam metalui (matuojamam metrais `m`), privalomai nurodyk detalės rolę lauke `role`: `"remo_horizontali"` (rėmo apačia / tiesus viršus), `"remo_vertikali"` (rėmo šonai / statramsčiai), `"skersine"` (vidinė skersinė juosta), `"arka"` (viršutinė arka), `"strypas"` (vertikalūs strypai), `"begis"` (gembinis bėgis), bei detalių skaičių `detaliu_kiekis`. Jei tas pats profilis naudojamas skirtingoms rėmo dalims (pvz., rėmo apačiai, šonams ir arkai), pateik jas atskirais įrašais su atitinkama `role` – tikslius milimetrus pagal angos plotį, tarpus ir 90°/45° sujungimą apskaičiuos pati programėlė. Masyve `atkarpos` taip pat gali pateikti orientacinius ilgius metrais; vienetiniams elementams `role` palik `""`, o `atkarpos` – `[]`.
 7. Grąžink tik galiojantį JSON pagal nurodytą schemą, visą tekstą rašyk lietuvių kalba.
 ''';
 
@@ -459,6 +719,8 @@ Nurodymai atsakymui:
                   'vienetas': {'type': 'STRING'},
                   'svoris_kg': {'type': 'NUMBER'},
                   'kaina_eur': {'type': 'NUMBER'},
+                  'role': {'type': 'STRING'},
+                  'detaliu_kiekis': {'type': 'INTEGER'},
                   'atkarpos': {
                     'type': 'ARRAY',
                     'items': {'type': 'NUMBER'},
@@ -566,9 +828,9 @@ Nurodymai atsakymui:
 3. `darbo_kaina_nuo` ir `darbo_kaina_iki` – realistiška Lietuvos kalvio gamybos darbo kaina eurais (įvertinus virinimą, šlifavimą, ornamentų sudėtingumą ir montavimo paruošimą).
 4. `bendra_kaina_nuo` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_nuo`.
 5. `bendra_kaina_iki` = (visų medžiagų kaina + ~10% atraižų) + `darbo_kaina_iki`.
-6. Kiekvienam linijiniam metalui (`vienetas: "m"`), pridedamame lauke `"atkarpos"` pateik preliminarius atkarpų ilgius metrais (pvz. `[2.0, 2.0, 1.8, 1.8]`).
+6. Kiekvienam linijiniam metalui (`vienetas: "m"`), privalomai nurodyk detalės rolę lauke `"role"`: `"remo_horizontali"`, `"remo_vertikali"`, `"skersine"`, `"arka"`, `"strypas"` arba `"begis"`, bei detalių skaičių `"detaliu_kiekis"`. Jei tas pats profilis naudojamas skirtingoms rėmo dalims, pateik jas atskirais įrašais su atitinkama `"role"` – tikslius milimetrus pagal angos plotį, tarpus ir 90°/45° sujungimą apskaičiuos pati programėlė.
 7. Grąžink TIK galiojantį JSON objektą su laukais:
-   {"aprasymas": "...", "medziagos": [{"pavadinimas": "...", "kiekis": 1.0, "vienetas": "m", "svoris_kg": 1.0, "kaina_eur": 1.0, "atkarpos": [1.0]}], "darbo_kaina_nuo": 0, "darbo_kaina_iki": 0, "bendra_kaina_nuo": 0, "bendra_kaina_iki": 0}.
+   {"aprasymas": "...", "medziagos": [{"pavadinimas": "...", "kiekis": 1.0, "vienetas": "m", "svoris_kg": 1.0, "kaina_eur": 1.0, "role": "remo_horizontali", "detaliu_kiekis": 2, "atkarpos": [2.465, 2.465]}], "darbo_kaina_nuo": 0, "darbo_kaina_iki": 0, "bendra_kaina_nuo": 0, "bendra_kaina_iki": 0}.
    Visą tekstą rašyk lietuvių kalba.
 ''';
   }

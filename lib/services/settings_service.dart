@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/cutting_plan.dart';
+
 enum AiAnalysisProvider {
   gemini,
   openai,
@@ -73,6 +75,9 @@ class AiSettings {
     this.businessPhone = '',
     this.businessEmail = '',
     this.businessCityNote = 'Pasiūlymas galioja 14 dienų',
+    this.defaultJointType = FrameJointType.butt90,
+    this.defaultHingeGapMm = 25.0,
+    this.defaultCenterGapMm = 20.0,
   });
 
   final AiAnalysisProvider analysisProvider;
@@ -93,6 +98,11 @@ class AiSettings {
   final String businessPhone;
   final String businessEmail;
   final String businessCityNote;
+
+  // Workshop cutting standards ("Gamybos standartai")
+  final FrameJointType defaultJointType;
+  final double defaultHingeGapMm;
+  final double defaultCenterGapMm;
 
   String get activeAnalysisApiKey => switch (analysisProvider) {
         AiAnalysisProvider.gemini => geminiApiKey.trim(),
@@ -138,6 +148,9 @@ class AiSettings {
     String? businessPhone,
     String? businessEmail,
     String? businessCityNote,
+    FrameJointType? defaultJointType,
+    double? defaultHingeGapMm,
+    double? defaultCenterGapMm,
   }) {
     return AiSettings(
       analysisProvider: analysisProvider ?? this.analysisProvider,
@@ -156,6 +169,9 @@ class AiSettings {
       businessPhone: businessPhone ?? this.businessPhone,
       businessEmail: businessEmail ?? this.businessEmail,
       businessCityNote: businessCityNote ?? this.businessCityNote,
+      defaultJointType: defaultJointType ?? this.defaultJointType,
+      defaultHingeGapMm: defaultHingeGapMm ?? this.defaultHingeGapMm,
+      defaultCenterGapMm: defaultCenterGapMm ?? this.defaultCenterGapMm,
     );
   }
 }
@@ -188,6 +204,13 @@ class SettingsService {
   static const String _businessEmailPref = 'kalvio_samata_business_email_v1';
   static const String _businessCityNotePref =
       'kalvio_samata_business_city_note_v1';
+
+  static const String _defaultJointTypePref =
+      'kalvio_samata_default_joint_type_v1';
+  static const String _defaultHingeGapMmPref =
+      'kalvio_samata_default_hinge_gap_mm_v1';
+  static const String _defaultCenterGapMmPref =
+      'kalvio_samata_default_center_gap_mm_v1';
 
   static final ValueNotifier<bool> hasApiKeyNotifier =
       ValueNotifier<bool>(false);
@@ -239,6 +262,13 @@ class SettingsService {
       businessCityNote: (prefs.getString(_businessCityNotePref) ??
               'Pasiūlymas galioja 14 dienų')
           .trim(),
+      defaultJointType: FrameJointType.fromName(
+        prefs.getString(_defaultJointTypePref),
+      ),
+      defaultHingeGapMm:
+          (prefs.getDouble(_defaultHingeGapMmPref) ?? 25.0).clamp(0.0, 150.0),
+      defaultCenterGapMm:
+          (prefs.getDouble(_defaultCenterGapMmPref) ?? 20.0).clamp(0.0, 150.0),
     );
 
     settingsNotifier.value = settings;
@@ -278,6 +308,9 @@ class SettingsService {
       businessPhone: raw.businessPhone.trim(),
       businessEmail: raw.businessEmail.trim(),
       businessCityNote: raw.businessCityNote.trim(),
+      defaultJointType: raw.defaultJointType,
+      defaultHingeGapMm: raw.defaultHingeGapMm.clamp(0.0, 150.0),
+      defaultCenterGapMm: raw.defaultCenterGapMm.clamp(0.0, 150.0),
     );
 
     final prefs = await SharedPreferences.getInstance();
@@ -307,6 +340,10 @@ class SettingsService {
     await _saveOrRemove(prefs, _businessPhonePref, cleaned.businessPhone);
     await _saveOrRemove(prefs, _businessEmailPref, cleaned.businessEmail);
     await prefs.setString(_businessCityNotePref, cleaned.businessCityNote);
+
+    await prefs.setString(_defaultJointTypePref, cleaned.defaultJointType.name);
+    await prefs.setDouble(_defaultHingeGapMmPref, cleaned.defaultHingeGapMm);
+    await prefs.setDouble(_defaultCenterGapMmPref, cleaned.defaultCenterGapMm);
 
     settingsNotifier.value = cleaned;
     hasApiKeyNotifier.value = cleaned.geminiApiKey.isNotEmpty;

@@ -204,6 +204,116 @@ class OrnamentUnfoldedMath {
   }
 }
 
+enum FrameJointType {
+  butt90,
+  miter45;
+
+  String get label => switch (this) {
+        FrameJointType.butt90 => '90° (įstatomas)',
+        FrameJointType.miter45 => '45° (įstrižas pjūvis)',
+      };
+
+  String get shortLabel => switch (this) {
+        FrameJointType.butt90 => '90°',
+        FrameJointType.miter45 => '45°',
+      };
+
+  static FrameJointType fromName(String? raw) {
+    for (final v in values) {
+      if (v.name == raw) {
+        return v;
+      }
+    }
+    return FrameJointType.butt90;
+  }
+}
+
+enum GateCuttingType {
+  doubleGate,
+  wicketGate,
+  slidingGate;
+
+  String get label => switch (this) {
+        GateCuttingType.doubleGate => 'Dvivėriai',
+        GateCuttingType.wicketGate => 'Varteliai',
+        GateCuttingType.slidingGate => 'Stumdomi',
+      };
+
+  static GateCuttingType fromName(String? raw) {
+    for (final v in values) {
+      if (v.name == raw) {
+        return v;
+      }
+    }
+    return GateCuttingType.doubleGate;
+  }
+
+  static GateCuttingType inferFromTitle(String title) {
+    final lower = title.toLowerCase();
+    if (lower.contains('stumdom') || lower.contains('gembin')) {
+      return GateCuttingType.slidingGate;
+    }
+    if (lower.contains('vartel')) {
+      return GateCuttingType.wicketGate;
+    }
+    return GateCuttingType.doubleGate;
+  }
+}
+
+/// Structural role of a linear cut part so exact millimeter clearance and
+/// 90°/45° profile deductions can be recalculated automatically in code.
+enum CutPartRole {
+  none,
+  frameHorizontal,
+  frameVertical,
+  crossbar,
+  arch,
+  verticalBar,
+  rail;
+
+  String get defaultWorkshopLabel => switch (this) {
+        CutPartRole.frameHorizontal => 'Rėmo apačia',
+        CutPartRole.frameVertical => 'Rėmo šonas',
+        CutPartRole.crossbar => 'Skersinė juosta',
+        CutPartRole.arch => 'Viršutinė arka',
+        CutPartRole.verticalBar => 'Strypas',
+        CutPartRole.rail => 'Gembinis bėgis',
+        CutPartRole.none => 'Detalė',
+      };
+
+  static CutPartRole fromApiOrName(String? raw) {
+    final clean = (raw ?? '')
+        .trim()
+        .toLowerCase()
+        .replaceAll('ė', 'e')
+        .replaceAll('š', 's')
+        .replaceAll('ū', 'u')
+        .replaceAll('-', '_');
+    switch (clean) {
+      case 'remo_horizontali':
+      case 'framehorizontal':
+        return CutPartRole.frameHorizontal;
+      case 'remo_vertikali':
+      case 'framevertical':
+        return CutPartRole.frameVertical;
+      case 'skersine':
+      case 'crossbar':
+        return CutPartRole.crossbar;
+      case 'arka':
+      case 'arch':
+        return CutPartRole.arch;
+      case 'strypas':
+      case 'verticalbar':
+        return CutPartRole.verticalBar;
+      case 'begis':
+      case 'rail':
+        return CutPartRole.rail;
+      default:
+        return CutPartRole.none;
+    }
+  }
+}
+
 enum CutPartCategory {
   frame,
   verticalBar,
@@ -233,6 +343,8 @@ class CutPartSpec {
     required this.label,
     this.quantity = 1,
     this.category = CutPartCategory.manual,
+    this.role = CutPartRole.none,
+    this.archRiseFactor = 1.0,
   });
 
   final String id;
@@ -242,6 +354,10 @@ class CutPartSpec {
   final String label;
   final int quantity;
   final CutPartCategory category;
+  final CutPartRole role;
+
+  /// Ratio of curved arc length to horizontal span (>= 1.0) for arched top rails / strips.
+  final double archRiseFactor;
 
   CutPartSpec copyWith({
     String? id,
@@ -251,6 +367,8 @@ class CutPartSpec {
     String? label,
     int? quantity,
     CutPartCategory? category,
+    CutPartRole? role,
+    double? archRiseFactor,
   }) {
     return CutPartSpec(
       id: id ?? this.id,
@@ -260,6 +378,8 @@ class CutPartSpec {
       label: label ?? this.label,
       quantity: quantity ?? this.quantity,
       category: category ?? this.category,
+      role: role ?? this.role,
+      archRiseFactor: archRiseFactor ?? this.archRiseFactor,
     );
   }
 
@@ -272,6 +392,9 @@ class CutPartSpec {
       'label': label,
       'quantity': quantity,
       'category': category.name,
+      if (role != CutPartRole.none) 'role': role.name,
+      if ((archRiseFactor - 1.0).abs() > 0.001)
+        'archRiseFactor': archRiseFactor,
     };
   }
 
@@ -284,6 +407,8 @@ class CutPartSpec {
       label: (json['label'] as String?) ?? 'Detalė',
       quantity: (json['quantity'] as num?)?.toInt() ?? 1,
       category: CutPartCategory.fromName(json['category'] as String?),
+      role: CutPartRole.fromApiOrName(json['role'] as String?),
+      archRiseFactor: (json['archRiseFactor'] as num?)?.toDouble() ?? 1.0,
     );
   }
 }
@@ -388,21 +513,70 @@ class EstimateCuttingSettings {
     this.stockLengthMeters = 6.0,
     this.kerfMm = 3.0,
     this.completedBarKeys = const [],
+    this.gateType,
+    this.jointType = FrameJointType.butt90,
+    this.hingeGapMm = 25.0,
+    this.centerGapMm = 20.0,
+    this.openingWidthMeters,
+    this.openingHeightMeters,
+    this.tailLengthMeters,
+    this.hasCustomWorkshopOverrides = false,
   });
 
   final double stockLengthMeters;
   final double kerfMm;
   final List<String> completedBarKeys;
 
+  /// Gate structure type for exact clearance & leaf-width formulas.
+  final GateCuttingType? gateType;
+
+  /// 90° butt-welded (subtracts 2×profile from horizontal frame & crossbars) vs 45° miter.
+  final FrameJointType jointType;
+
+  /// Hinge clearance per side in mm (default 25 mm).
+  final double hingeGapMm;
+
+  /// Center / lock clearance in mm (default 20 mm).
+  final double centerGapMm;
+
+  /// Clear opening width between columns (meters).
+  final double? openingWidthMeters;
+
+  /// Gate / fence height (meters).
+  final double? openingHeightMeters;
+
+  /// Sliding gate counterweight tail length (meters), if applicable.
+  final double? tailLengthMeters;
+
+  /// True once the estimate has explicitly saved per-order clearance/joint settings.
+  final bool hasCustomWorkshopOverrides;
+
   EstimateCuttingSettings copyWith({
     double? stockLengthMeters,
     double? kerfMm,
     List<String>? completedBarKeys,
+    GateCuttingType? gateType,
+    FrameJointType? jointType,
+    double? hingeGapMm,
+    double? centerGapMm,
+    double? openingWidthMeters,
+    double? openingHeightMeters,
+    double? tailLengthMeters,
+    bool? hasCustomWorkshopOverrides,
   }) {
     return EstimateCuttingSettings(
       stockLengthMeters: stockLengthMeters ?? this.stockLengthMeters,
       kerfMm: kerfMm ?? this.kerfMm,
       completedBarKeys: completedBarKeys ?? this.completedBarKeys,
+      gateType: gateType ?? this.gateType,
+      jointType: jointType ?? this.jointType,
+      hingeGapMm: hingeGapMm ?? this.hingeGapMm,
+      centerGapMm: centerGapMm ?? this.centerGapMm,
+      openingWidthMeters: openingWidthMeters ?? this.openingWidthMeters,
+      openingHeightMeters: openingHeightMeters ?? this.openingHeightMeters,
+      tailLengthMeters: tailLengthMeters ?? this.tailLengthMeters,
+      hasCustomWorkshopOverrides:
+          hasCustomWorkshopOverrides ?? this.hasCustomWorkshopOverrides,
     );
   }
 
@@ -411,6 +585,15 @@ class EstimateCuttingSettings {
       'stockLengthMeters': stockLengthMeters,
       'kerfMm': kerfMm,
       'completedBarKeys': completedBarKeys,
+      if (gateType != null) 'gateType': gateType!.name,
+      'jointType': jointType.name,
+      'hingeGapMm': hingeGapMm,
+      'centerGapMm': centerGapMm,
+      if (openingWidthMeters != null) 'openingWidthMeters': openingWidthMeters,
+      if (openingHeightMeters != null)
+        'openingHeightMeters': openingHeightMeters,
+      if (tailLengthMeters != null) 'tailLengthMeters': tailLengthMeters,
+      'hasCustomWorkshopOverrides': hasCustomWorkshopOverrides,
     };
   }
 
@@ -419,12 +602,26 @@ class EstimateCuttingSettings {
       return const EstimateCuttingSettings();
     }
     final rawKeys = json['completedBarKeys'] as List<dynamic>? ?? const [];
+    final rawGateType = json['gateType'] as String?;
     return EstimateCuttingSettings(
       stockLengthMeters:
           ((json['stockLengthMeters'] as num?)?.toDouble() ?? 6.0)
               .clamp(0.5, 24.0),
       kerfMm: ((json['kerfMm'] as num?)?.toDouble() ?? 3.0).clamp(0.0, 20.0),
       completedBarKeys: rawKeys.whereType<String>().toList(),
+      gateType: rawGateType != null
+          ? GateCuttingType.fromName(rawGateType)
+          : null,
+      jointType: FrameJointType.fromName(json['jointType'] as String?),
+      hingeGapMm:
+          ((json['hingeGapMm'] as num?)?.toDouble() ?? 25.0).clamp(0.0, 150.0),
+      centerGapMm:
+          ((json['centerGapMm'] as num?)?.toDouble() ?? 20.0).clamp(0.0, 150.0),
+      openingWidthMeters: (json['openingWidthMeters'] as num?)?.toDouble(),
+      openingHeightMeters: (json['openingHeightMeters'] as num?)?.toDouble(),
+      tailLengthMeters: (json['tailLengthMeters'] as num?)?.toDouble(),
+      hasCustomWorkshopOverrides:
+          (json['hasCustomWorkshopOverrides'] as bool?) ?? false,
     );
   }
 }

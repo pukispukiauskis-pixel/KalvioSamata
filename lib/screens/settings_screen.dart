@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 
+import '../models/cutting_plan.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
+import '../utils/formatters.dart';
 import '../widgets/app_version_badge.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -37,6 +39,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _businessCityNoteController =
       TextEditingController();
 
+  // Block 4: Gamybos standartai (Pjovimo schemai)
+  FrameJointType _defaultJointType = FrameJointType.butt90;
+  final TextEditingController _defaultHingeGapController =
+      TextEditingController(text: '25');
+  final TextEditingController _defaultCenterGapController =
+      TextEditingController(text: '20');
+
   bool _obscureGeminiKey = true;
   bool _obscureOpenaiKey = true;
   bool _obscureAnthropicKey = true;
@@ -64,6 +73,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _businessPhoneController.dispose();
     _businessEmailController.dispose();
     _businessCityNoteController.dispose();
+    _defaultHingeGapController.dispose();
+    _defaultCenterGapController.dispose();
     super.dispose();
   }
 
@@ -90,6 +101,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _businessPhoneController.text = settings.businessPhone;
       _businessEmailController.text = settings.businessEmail;
       _businessCityNoteController.text = settings.businessCityNote;
+
+      _defaultJointType = settings.defaultJointType;
+      _defaultHingeGapController.text =
+          formatCompactNumber(settings.defaultHingeGapMm);
+      _defaultCenterGapController.text =
+          formatCompactNumber(settings.defaultCenterGapMm);
       _isLoading = false;
     });
   }
@@ -114,6 +131,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         businessPhone: _businessPhoneController.text.trim(),
         businessEmail: _businessEmailController.text.trim(),
         businessCityNote: _businessCityNoteController.text.trim(),
+        defaultJointType: _defaultJointType,
+        defaultHingeGapMm: parseNonNegativeDouble(
+          _defaultHingeGapController.text,
+          fallback: 25.0,
+        ),
+        defaultCenterGapMm: parseNonNegativeDouble(
+          _defaultCenterGapController.text,
+          fallback: 20.0,
+        ),
       ),
     );
 
@@ -134,6 +160,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _businessPhoneController.text = saved.businessPhone;
       _businessEmailController.text = saved.businessEmail;
       _businessCityNoteController.text = saved.businessCityNote;
+      _defaultJointType = saved.defaultJointType;
+      _defaultHingeGapController.text =
+          formatCompactNumber(saved.defaultHingeGapMm);
+      _defaultCenterGapController.text =
+          formatCompactNumber(saved.defaultCenterGapMm);
     });
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -519,6 +550,93 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     'pvz., Vilnius · Pasiūlymas galioja 14 dienų',
                                 prefixIcon: Icon(Icons.location_on_outlined),
                               ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // -------------------------------------------------------
+                    // 4 BLOKAS – Gamybos standartai (Pjovimo schemai)
+                    // -------------------------------------------------------
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(18),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const _BlockHeader(
+                              icon: Icons.precision_manufacturing_outlined,
+                              title: 'Gamybos standartai (Pjovimo schemai)',
+                              subtitle:
+                                  'Numatytieji technologiniai tarpai ir rėmo virinimo būdas, pagal kuriuos automatiškai atimami milimetrai',
+                            ),
+                            const SizedBox(height: 14),
+                            const Text(
+                              'Rėmo virinimo būdas',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final joint in FrameJointType.values)
+                                  _ProviderSelectChip(
+                                    label: joint.label,
+                                    selected: _defaultJointType == joint,
+                                    onTap: () {
+                                      setState(() {
+                                        _defaultJointType = joint;
+                                      });
+                                    },
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 14),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _defaultHingeGapController,
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                    decoration: const InputDecoration(
+                                      labelText:
+                                          'Tarpas prie vyrių (vienai pusei, mm)',
+                                      hintText: '25',
+                                      suffixText: 'mm',
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _defaultCenterGapController,
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                      decimal: true,
+                                    ),
+                                    decoration: const InputDecoration(
+                                      labelText:
+                                          'Vidurinis / spynos tarpas (mm)',
+                                      hintText: '20',
+                                      suffixText: 'mm',
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ],
                         ),
