@@ -11,6 +11,7 @@ import 'package:kalvio_samata/main.dart';
 import 'package:kalvio_samata/models/cutting_plan.dart';
 import 'package:kalvio_samata/models/design_config.dart';
 import 'package:kalvio_samata/models/estimate.dart';
+import 'package:kalvio_samata/models/hardware_kit.dart';
 import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/models/offcut_item.dart';
 import 'package:kalvio_samata/models/ornament.dart';
@@ -27,6 +28,7 @@ import 'package:kalvio_samata/services/design_2d_handoff.dart';
 import 'package:kalvio_samata/services/design_to_estimate_builder.dart';
 import 'package:kalvio_samata/services/di_foto_handoff.dart';
 import 'package:kalvio_samata/services/gemini_photo_service.dart';
+import 'package:kalvio_samata/services/hardware_kits_store.dart';
 import 'package:kalvio_samata/services/image_generation_service.dart';
 import 'package:kalvio_samata/services/local_blueprint_processor.dart';
 import 'package:kalvio_samata/services/metals_store.dart';
@@ -59,6 +61,7 @@ void main() {
     ProjectMediaService.resetForTest();
     MetalsStore.instance.resetForTest();
     OffcutsStore.instance.resetForTest();
+    HardwareKitsStore.instance.resetForTest();
   });
 
   test('MetalsCatalog contains all 52 default items and computes €/m & €/kg', () {
@@ -3148,6 +3151,116 @@ void main() {
 
       expect(find.text('Pjovimo žiniaraštis'), findsOneWidget);
       expect(find.text('Atkarpos (1)'), findsOneWidget);
+    },
+  );
+
+  test(
+    'HardwareKitsStore provides 3 default templates and persists custom/edited kits locally',
+    () async {
+      final store = HardwareKitsStore.instance;
+      await store.ensureLoaded();
+
+      expect(store.kits.length, 3);
+      expect(store.kits[0].name, 'Dvivėrių vartų komplektas');
+      expect(store.kits[0].items.length, 4);
+      expect(store.kits[1].name, 'Vartelių komplektas');
+      expect(store.kits[1].items.length, 3);
+      expect(store.kits[2].name, 'Stumdomų vartų komplektas (400 kg)');
+      expect(store.kits[2].items.length, 5);
+
+      // Default double gate kit total: 4*9 + 1*48 + 1*14 + 1*16 = 114.0 €
+      expect(store.kits[0].totalPriceEur, closeTo(114.0, 0.01));
+
+      // Create custom kit & verify SharedPreferences persistence
+      const custom = HardwareKit(
+        id: 'kit_custom_balcony',
+        name: 'Balkono tvirtinimo komplektas',
+        items: [
+          HardwareKitItem(
+            id: 'cb1',
+            name: 'Ankeriai M12',
+            quantity: 8,
+            unitLabel: 'vnt.',
+            unitPriceEur: 2.50,
+            weightPerUnitKg: 0.15,
+          ),
+        ],
+      );
+      await store.upsertKit(custom);
+      await store.reload();
+      expect(store.kits.length, 4);
+      expect(
+        store.kits.any((k) => k.id == 'kit_custom_balcony' && k.totalPriceEur == 20.0),
+        isTrue,
+      );
+
+      // Delete custom kit
+      await store.deleteKit('kit_custom_balcony');
+      await store.reload();
+      expect(store.kits.length, 3);
+    },
+  );
+
+  testWidgets(
+    'Metalai Komplektai tab manages hardware kits and Sąmata loads full kit in 1 tap',
+    (WidgetTester tester) async {
+      await MetalsStore.instance.ensureLoaded();
+      await HardwareKitsStore.instance.ensureLoaded();
+
+      // 1. Verify 3 templates in Metalai -> Komplektai tab
+      await tester.pumpWidget(
+        const KalvioSamataApp(enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('Metalai'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Komplektai'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Furnitūros komplektai'), findsOneWidget);
+      expect(find.text('+ Naujas komplektas'), findsOneWidget);
+      expect(find.text('Dvivėrių vartų komplektas'), findsOneWidget);
+
+      // 2. Load a full hardware kit in 1 tap inside SamataEditorScreen
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: SamataEditorScreen(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final kitBtn = find.text('+ Furnitūros komplektas');
+      final editorScroll = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
+      await tester.scrollUntilVisible(
+        kitBtn,
+        180,
+        scrollable: editorScroll,
+      );
+      await tester.drag(editorScroll, const Offset(0, -100));
+      await tester.pumpAndSettle();
+
+      await tester.tap(kitBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pasirinkite furnitūros komplektą'), findsOneWidget);
+      expect(find.text('Vartelių komplektas'), findsOneWidget);
+
+      // Tap "Vartelių komplektas" (2*9 + 48 + 12 = 78.00 €)
+      await tester.tap(find.text('Vartelių komplektas'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reguliuojami vyriai'), findsOneWidget);
+      expect(find.text('Spyna su rankena ir cilindru'), findsOneWidget);
+      expect(find.text('Atsakomoji spynos dalis'), findsOneWidget);
     },
   );
 

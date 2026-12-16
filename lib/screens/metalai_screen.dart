@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/metal_item.dart';
 import '../models/offcut_item.dart';
+import '../services/hardware_kits_store.dart';
 import '../services/metals_store.dart';
 import '../services/offcuts_store.dart';
 import '../theme/app_theme.dart';
@@ -9,6 +10,7 @@ import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_tools_button.dart';
 import '../widgets/app_version_badge.dart';
+import '../widgets/hardware_kits_tab.dart';
 
 class MetalaiScreen extends StatefulWidget {
   const MetalaiScreen({super.key});
@@ -21,6 +23,7 @@ class _MetalaiScreenState extends State<MetalaiScreen>
     with SingleTickerProviderStateMixin {
   final MetalsStore _store = MetalsStore.instance;
   final OffcutsStore _offcutsStore = OffcutsStore.instance;
+  final HardwareKitsStore _kitsStore = HardwareKitsStore.instance;
   final TextEditingController _searchController = TextEditingController();
   late final TabController _tabController;
 
@@ -30,7 +33,7 @@ class _MetalaiScreenState extends State<MetalaiScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this)
+    _tabController = TabController(length: 3, vsync: this)
       ..addListener(() {
         if (mounted) {
           setState(() {});
@@ -38,8 +41,10 @@ class _MetalaiScreenState extends State<MetalaiScreen>
       });
     _store.addListener(_onStoreChanged);
     _offcutsStore.addListener(_onStoreChanged);
+    _kitsStore.addListener(_onStoreChanged);
     _store.ensureLoaded();
     _offcutsStore.ensureLoaded();
+    _kitsStore.ensureLoaded();
   }
 
   @override
@@ -47,6 +52,7 @@ class _MetalaiScreenState extends State<MetalaiScreen>
     _tabController.dispose();
     _store.removeListener(_onStoreChanged);
     _offcutsStore.removeListener(_onStoreChanged);
+    _kitsStore.removeListener(_onStoreChanged);
     _searchController.dispose();
     super.dispose();
   }
@@ -253,6 +259,7 @@ class _MetalaiScreenState extends State<MetalaiScreen>
                 ],
               ),
             ),
+            const Tab(text: 'Komplektai'),
           ],
         ),
       ),
@@ -416,6 +423,28 @@ class _MetalaiScreenState extends State<MetalaiScreen>
                     content: Text(
                       'Pašalinta iš sandėliuko: ${item.metalName} (${formatDecimal(item.lengthMeters)} m)',
                     ),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+              },
+            ),
+
+            // 3 skirtukas: Furnitūros komplektai
+            HardwareKitsTab(
+              kits: _kitsStore.kits,
+              onCreateKit: () => showHardwareKitEditorSheet(context: context),
+              onEditKit: (kit) => showHardwareKitEditorSheet(
+                context: context,
+                existing: kit,
+              ),
+              onDeleteKit: (kit) async {
+                await _kitsStore.deleteKit(kit.id);
+                if (!context.mounted) {
+                  return;
+                }
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text('Komplektas ištrintas: ${kit.name}'),
                     behavior: SnackBarBehavior.floating,
                   ),
                 );

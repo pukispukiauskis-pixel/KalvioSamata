@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../models/cutting_plan.dart';
 import '../models/estimate.dart';
+import '../models/hardware_kit.dart';
 import '../models/metal_item.dart';
 import '../services/estimate_storage.dart';
+import '../services/hardware_kits_store.dart';
 import '../services/metals_store.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
@@ -29,6 +31,7 @@ class SamataEditorScreen extends StatefulWidget {
 class _SamataEditorScreenState extends State<SamataEditorScreen> {
   final EstimateStorage _storage = EstimateStorage();
   final MetalsStore _metalsStore = MetalsStore.instance;
+  final HardwareKitsStore _kitsStore = HardwareKitsStore.instance;
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _wasteController = TextEditingController();
   final TextEditingController _galvanizingPriceController =
@@ -52,6 +55,7 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
   void initState() {
     super.initState();
     _metalsStore.ensureLoaded();
+    _kitsStore.ensureLoaded();
     final existing = widget.initialEstimate;
     if (existing != null) {
       _titleController.text = existing.title;
@@ -255,6 +259,71 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
     setState(() {
       _metals.removeAt(index);
     });
+  }
+
+  Future<void> _openHardwareKitPicker() async {
+    await _kitsStore.ensureLoaded();
+    if (!mounted) {
+      return;
+    }
+
+    final kits = _kitsStore.kits;
+    if (kits.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Nėra išsaugotų furnitūros komplektų. Sukurkite juos skiltyje „Metalai“ → „Komplektai“.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    final selected = await showModalBottomSheet<HardwareKit>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (context) => _HardwareKitPickerSheet(kits: kits),
+    );
+
+    if (selected == null || !mounted) {
+      return;
+    }
+
+    final baseTs = DateTime.now().microsecondsSinceEpoch;
+    final newLines = <EstimateMetalLine>[];
+    for (int i = 0; i < selected.items.length; i++) {
+      final item = selected.items[i];
+      newLines.add(
+        EstimateMetalLine(
+          id: 'kit_${baseTs}_$i',
+          metalId: 'hw_kit_${selected.id}_${item.id}',
+          metalName: item.name,
+          metalUnit: MetalUnit.piece,
+          weightPerUnit: item.weightPerUnitKg,
+          pricePerUnit: item.unitPriceEur,
+          unit: QuantityUnit.pieces,
+          quantity: item.quantity,
+        ),
+      );
+    }
+
+    setState(() {
+      _metals.addAll(newLines);
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Įkeltas komplektas: ${selected.name} (${selected.items.length} det. · ${formatDecimal(selected.totalPriceEur)} €)',
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   Future<void> _saveEstimate() async {
@@ -473,6 +542,30 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
                             ),
                           ),
                         ],
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: _openHardwareKitPicker,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFF7DD3FC),
+                            backgroundColor: const Color(0x1A38BDF8),
+                            side: const BorderSide(color: Color(0x8038BDF8)),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 11,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                          icon: const Icon(Icons.handyman_outlined, size: 18),
+                          label: const Text(
+                            '+ Furnitūros komplektas',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                        ),
                       ),
                       if (hasOutdatedPrices) ...[
                         const SizedBox(height: 10),
@@ -1557,6 +1650,121 @@ class _MetalOptionTile extends StatelessWidget {
                 size: 20,
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _HardwareKitPickerSheet extends StatelessWidget {
+  const _HardwareKitPickerSheet({required this.kits});
+
+  final List<HardwareKit> kits;
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(18, 14, 18, 20),
+        child: SizedBox(
+          height: MediaQuery.of(context).size.height * 0.68,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.border,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Pasirinkite furnitūros komplektą',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Paspaudus ant komplekto, visos jo detalės iškart įkeliamos į sąmatą.',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: ListView.separated(
+                  itemCount: kits.length,
+                  separatorBuilder: (context, i) => const SizedBox(height: 10),
+                  itemBuilder: (context, i) {
+                    final kit = kits[i];
+                    return Material(
+                      color: AppColors.surfaceElevated,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        side: const BorderSide(color: AppColors.border),
+                      ),
+                      child: InkWell(
+                        onTap: () => Navigator.of(context).pop(kit),
+                        borderRadius: BorderRadius.circular(14),
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      kit.name,
+                                      style: const TextStyle(
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppColors.textPrimary,
+                                      ),
+                                    ),
+                                  ),
+                                  Text(
+                                    '${formatDecimal(kit.totalPriceEur)} €',
+                                    style: const TextStyle(
+                                      fontSize: 15.5,
+                                      fontWeight: FontWeight.w900,
+                                      color: AppColors.accent,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                kit.items
+                                    .map(
+                                      (item) =>
+                                          '${item.name} (${formatCompactNumber(item.quantity)} ${item.unitLabel})',
+                                    )
+                                    .join(' · '),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  height: 1.35,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -7,6 +7,7 @@ import 'screens/metalai_screen.dart';
 import 'screens/samata_screen.dart';
 import 'services/app_update_service.dart';
 import 'services/di_foto_handoff.dart';
+import 'services/hardware_kits_store.dart';
 import 'services/metals_store.dart';
 import 'services/offcuts_store.dart';
 import 'services/settings_service.dart';
@@ -91,6 +92,7 @@ class _HomeShellState extends State<HomeShell> {
     await Future.wait([
       MetalsStore.instance.ensureLoaded(),
       OffcutsStore.instance.ensureLoaded(),
+      HardwareKitsStore.instance.ensureLoaded(),
       SettingsService.loadAllSettings(),
       AppUpdateService.loadCurrentVersion(),
     ]);
