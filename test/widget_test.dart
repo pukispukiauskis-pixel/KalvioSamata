@@ -3774,6 +3774,12 @@ void main() {
       await tester.tap(completeBtn);
       await tester.pumpAndSettle();
 
+      expect(find.text('Grąžinti į vykdomus'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('✓ Užbaigtas'),
+        -240,
+        scrollable: pvfScroll2,
+      );
       expect(find.text('✓ Užbaigtas'), findsOneWidget);
 
       // Return to Sąmata -> quick bar gone, completed €/val. badge visible on card!
