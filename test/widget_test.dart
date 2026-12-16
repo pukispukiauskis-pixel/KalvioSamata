@@ -12,6 +12,7 @@ import 'package:kalvio_samata/models/cutting_plan.dart';
 import 'package:kalvio_samata/models/design_config.dart';
 import 'package:kalvio_samata/models/estimate.dart';
 import 'package:kalvio_samata/models/metal_item.dart';
+import 'package:kalvio_samata/models/offcut_item.dart';
 import 'package:kalvio_samata/models/ornament.dart';
 import 'package:kalvio_samata/models/placed_metal.dart';
 import 'package:kalvio_samata/screens/blueprint_1to1_screen.dart';
@@ -29,6 +30,7 @@ import 'package:kalvio_samata/services/gemini_photo_service.dart';
 import 'package:kalvio_samata/services/image_generation_service.dart';
 import 'package:kalvio_samata/services/local_blueprint_processor.dart';
 import 'package:kalvio_samata/services/metals_store.dart';
+import 'package:kalvio_samata/services/offcuts_store.dart';
 import 'package:kalvio_samata/services/pdf_proposal_service.dart';
 import 'package:kalvio_samata/services/project_media_service.dart';
 import 'package:kalvio_samata/services/settings_service.dart';
@@ -56,6 +58,7 @@ void main() {
     Design2DHandoff.pendingPayload.value = null;
     ProjectMediaService.resetForTest();
     MetalsStore.instance.resetForTest();
+    OffcutsStore.instance.resetForTest();
   });
 
   test('MetalsCatalog contains all 52 default items and computes €/m & €/kg', () {
@@ -2762,6 +2765,233 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('115,50 €'), findsOneWidget);
+    },
+  );
+
+  test(
+    'OffcutsStore persists offcuts and CuttingOptimizer prioritizes warehouse offcuts before new 6m bars',
+    () async {
+      await MetalsStore.instance.ensureLoaded();
+      final store = MetalsStore.instance;
+      final offcuts = OffcutsStore.instance;
+
+      final o1 = await offcuts.addOffcut(
+        metalId: 'pipe_50x50x2',
+        metalName: '50x50x2 vamzdis',
+        lengthMeters: 1.60,
+        quantity: 1,
+      );
+      final o2 = await offcuts.addOffcut(
+        metalId: 'pipe_50x50x2',
+        metalName: '50x50x2 vamzdis',
+        lengthMeters: 2.60,
+        quantity: 1,
+      );
+      expect(offcuts.totalPieces, 2);
+
+      // Reload from SharedPreferences to verify local persistence
+      await offcuts.reload();
+      expect(offcuts.items.length, 2);
+      expect(offcuts.totalMeters, closeTo(4.20, 0.01));
+
+      final estimate = Estimate(
+        id: 'est_offcut_opt',
+        title: 'Dvivėriai vartai',
+        createdAt: DateTime(2026, 12, 16),
+        updatedAt: DateTime(2026, 12, 16),
+        metals: const [
+          EstimateMetalLine(
+            id: 'm1',
+            metalId: 'pipe_50x50x2',
+            metalName: '50x50x2 vamzdis',
+            weightPerUnit: 2.93,
+            pricePerUnit: 3.81,
+            unit: QuantityUnit.meters,
+            quantity: 7.93,
+          ),
+        ],
+        cutParts: const [
+          CutPartSpec(
+            id: 'c1',
+            metalId: 'pipe_50x50x2',
+            metalName: '50x50x2 vamzdis',
+            lengthMeters: 2.465,
+            quantity: 2,
+            label: 'Rėmo apačia',
+            category: CutPartCategory.frame,
+          ),
+          CutPartSpec(
+            id: 'c2',
+            metalId: 'pipe_50x50x2',
+            metalName: '50x50x2 vamzdis',
+            lengthMeters: 1.500,
+            quantity: 2,
+            label: 'Rėmo šonas',
+            category: CutPartCategory.frame,
+          ),
+        ],
+      );
+
+      // Without warehouse offcuts: needs 2 new 6 m bars
+      final planNoOffcuts = CuttingOptimizer.optimize(
+        estimate: estimate,
+        store: store,
+        stockLengthMeters: 6.0,
+        kerfMm: 3.0,
+        useWarehouseOffcuts: false,
+      );
+      final profNo = planNoOffcuts.profiles.first;
+      expect(profNo.barsToBuy, 2);
+      expect(profNo.warehouseOffcutsUsed, 0);
+
+      // With warehouse offcuts: fits 2.465 m into 2.60 m offcut and 1.500 m into 1.60 m offcut,
+      // leaving only 1 new 6 m bar to buy (half the purchase cost!)
+      final planWithOffcuts = CuttingOptimizer.optimize(
+        estimate: estimate,
+        store: store,
+        stockLengthMeters: 6.0,
+        kerfMm: 3.0,
+        useWarehouseOffcuts: true,
+        warehouseOffcuts: offcuts.items,
+      );
+      final profWith = planWithOffcuts.profiles.first;
+      expect(profWith.warehouseOffcutsUsed, 2);
+      expect(profWith.barsToBuy, 1);
+      expect(planWithOffcuts.totalWarehouseOffcutsUsed, 2);
+      expect(planWithOffcuts.totalBarsToBuy, 1);
+      expect(
+        profWith.totalPurchaseCostEur,
+        closeTo(profNo.totalPurchaseCostEur / 2.0, 0.05),
+      );
+      expect(
+        profWith.bars.where((b) => b.isWarehouseOffcut).map((b) => b.sourceOffcutId).toSet(),
+        {o1.id, o2.id},
+      );
+
+      // Write off one used offcut -> only 1 remains
+      await offcuts.decrementOrRemove(o1.id);
+      expect(offcuts.totalPieces, 1);
+      expect(offcuts.items.single.id, o2.id);
+
+      // Unused OffcutItem JSON round-trip check
+      final rt = OffcutItem.fromJson(o2.toJson());
+      expect(rt.metalId, 'pipe_50x50x2');
+      expect(rt.lengthMeters, closeTo(2.60, 0.001));
+    },
+  );
+
+  testWidgets(
+    'Atraižų sandėliukas tab manages offcuts, Pjovimo schema saves >=0.50m remainders, reuses warehouse offcuts, and writes them off on check',
+    (WidgetTester tester) async {
+      await MetalsStore.instance.ensureLoaded();
+      await OffcutsStore.instance.ensureLoaded();
+
+      // 1. Add a 1.60 m offcut manually in Metalai -> Atraižos tab
+      await tester.pumpWidget(
+        const KalvioSamataApp(enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('Metalai'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Atraižos'));
+      await tester.pumpAndSettle();
+      expect(find.text('Atraižų sandėliukas'), findsOneWidget);
+
+      await tester.tap(find.text('+ Pridėti atraižą'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Ilgis (m)'),
+        '1,60',
+      );
+      await tester.tap(find.text('Išsaugoti atraižą'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('1,60 m (1600 mm) · 1 vnt.'), findsOneWidget);
+
+      // 2. Open PjovimoZiniarastisScreen on a 50x50x2 estimate with a >=0.50 m remainder
+      final estimate = Estimate(
+        id: 'est_warehouse_ui',
+        title: 'Varteliai',
+        createdAt: DateTime(2026, 12, 16),
+        updatedAt: DateTime(2026, 12, 16),
+        metals: const [
+          EstimateMetalLine(
+            id: 'm1',
+            metalId: 'pipe_50x50x2',
+            metalName: '50x50x2 vamzdis',
+            weightPerUnit: 2.93,
+            pricePerUnit: 3.81,
+            unit: QuantityUnit.meters,
+            quantity: 3.5,
+          ),
+        ],
+        cutParts: const [
+          CutPartSpec(
+            id: 'c1',
+            metalId: 'pipe_50x50x2',
+            metalName: '50x50x2 vamzdis',
+            lengthMeters: 2.0,
+            quantity: 1,
+            label: 'Rėmo apačia',
+            category: CutPartCategory.frame,
+          ),
+          CutPartSpec(
+            id: 'c2',
+            metalId: 'pipe_50x50x2',
+            metalName: '50x50x2 vamzdis',
+            lengthMeters: 1.5,
+            quantity: 1,
+            label: 'Rėmo šonas',
+            category: CutPartCategory.frame,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PjovimoZiniarastisScreen(
+            estimate: estimate,
+            persistChanges: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to Pjovimo schema -> verify "+ Į sandėliuką" on >= 0.50 m remainder
+      await tester.tap(find.text('Pjovimo schema'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('+ Į sandėliuką'), findsOneWidget);
+      await tester.tap(find.text('+ Į sandėliuką'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Išsaugota ✓'), findsOneWidget);
+      expect(OffcutsStore.instance.totalPieces, 2);
+
+      // Enable "Naudoti sandėlio atraižas" -> 1.60 m offcut is used for 1.50 m cut!
+      await tester.tap(find.textContaining('Naudoti sandėlio atraižas'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Iš sandėliuko'), findsWidgets);
+      expect(find.text('Sandėlio atraiža (1,60 m)'), findsOneWidget);
+
+      // Check off the warehouse offcut -> prompts 1-tap write-off dialog
+      await tester.tap(find.byType(Checkbox).first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Nurašyti atraižą iš sandėliuko?'), findsOneWidget);
+      await tester.tap(find.text('Nurašyti iš sandėliuko'));
+      await tester.pumpAndSettle();
+
+      expect(OffcutsStore.instance.totalPieces, 1);
     },
   );
 

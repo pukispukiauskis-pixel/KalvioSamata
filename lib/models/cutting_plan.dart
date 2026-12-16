@@ -521,6 +521,8 @@ class EstimateCuttingSettings {
     this.openingHeightMeters,
     this.tailLengthMeters,
     this.hasCustomWorkshopOverrides = false,
+    this.useWarehouseOffcuts = false,
+    this.savedRemainderBarKeys = const [],
   });
 
   final double stockLengthMeters;
@@ -551,6 +553,12 @@ class EstimateCuttingSettings {
   /// True once the estimate has explicitly saved per-order clearance/joint settings.
   final bool hasCustomWorkshopOverrides;
 
+  /// When true, the 1D cutting optimizer prioritizes offcuts from "Atraižų sandėliukas".
+  final bool useWarehouseOffcuts;
+
+  /// Bar keys whose >= 0.50 m remainders have already been saved to "Atraižų sandėliukas".
+  final List<String> savedRemainderBarKeys;
+
   EstimateCuttingSettings copyWith({
     double? stockLengthMeters,
     double? kerfMm,
@@ -563,6 +571,8 @@ class EstimateCuttingSettings {
     double? openingHeightMeters,
     double? tailLengthMeters,
     bool? hasCustomWorkshopOverrides,
+    bool? useWarehouseOffcuts,
+    List<String>? savedRemainderBarKeys,
   }) {
     return EstimateCuttingSettings(
       stockLengthMeters: stockLengthMeters ?? this.stockLengthMeters,
@@ -577,6 +587,9 @@ class EstimateCuttingSettings {
       tailLengthMeters: tailLengthMeters ?? this.tailLengthMeters,
       hasCustomWorkshopOverrides:
           hasCustomWorkshopOverrides ?? this.hasCustomWorkshopOverrides,
+      useWarehouseOffcuts: useWarehouseOffcuts ?? this.useWarehouseOffcuts,
+      savedRemainderBarKeys:
+          savedRemainderBarKeys ?? this.savedRemainderBarKeys,
     );
   }
 
@@ -594,6 +607,8 @@ class EstimateCuttingSettings {
         'openingHeightMeters': openingHeightMeters,
       if (tailLengthMeters != null) 'tailLengthMeters': tailLengthMeters,
       'hasCustomWorkshopOverrides': hasCustomWorkshopOverrides,
+      'useWarehouseOffcuts': useWarehouseOffcuts,
+      'savedRemainderBarKeys': savedRemainderBarKeys,
     };
   }
 
@@ -602,6 +617,8 @@ class EstimateCuttingSettings {
       return const EstimateCuttingSettings();
     }
     final rawKeys = json['completedBarKeys'] as List<dynamic>? ?? const [];
+    final rawSavedRemainders =
+        json['savedRemainderBarKeys'] as List<dynamic>? ?? const [];
     final rawGateType = json['gateType'] as String?;
     return EstimateCuttingSettings(
       stockLengthMeters:
@@ -622,6 +639,8 @@ class EstimateCuttingSettings {
       tailLengthMeters: (json['tailLengthMeters'] as num?)?.toDouble(),
       hasCustomWorkshopOverrides:
           (json['hasCustomWorkshopOverrides'] as bool?) ?? false,
+      useWarehouseOffcuts: (json['useWarehouseOffcuts'] as bool?) ?? false,
+      savedRemainderBarKeys: rawSavedRemainders.whereType<String>().toList(),
     );
   }
 }

@@ -3,9 +3,11 @@ import 'dart:math' as math;
 import '../models/cutting_plan.dart';
 import '../models/estimate.dart';
 import '../models/metal_item.dart';
+import '../models/offcut_item.dart';
 import '../models/ornament.dart';
 import '../utils/formatters.dart';
 import 'metals_store.dart';
+import 'offcuts_store.dart';
 import 'workshop_calculators.dart';
 
 class PlacedCutPiece {
@@ -34,6 +36,8 @@ class StockBarPlan {
     required this.kerfMeters,
     required this.remainderMeters,
     required this.hasSplicedPiece,
+    this.isWarehouseOffcut = false,
+    this.sourceOffcutId,
   });
 
   final int barIndex;
@@ -44,6 +48,8 @@ class StockBarPlan {
   final double kerfMeters;
   final double remainderMeters;
   final bool hasSplicedPiece;
+  final bool isWarehouseOffcut;
+  final String? sourceOffcutId;
 }
 
 class ProfileCuttingPlan {
@@ -60,6 +66,8 @@ class ProfileCuttingPlan {
     required this.totalPurchaseCostEur,
     required this.hasSplicedParts,
     required this.splicedPartLabels,
+    this.newBarsToBuy,
+    this.warehouseOffcutsUsed = 0,
   });
 
   final String metalId;
@@ -74,8 +82,13 @@ class ProfileCuttingPlan {
   final double totalPurchaseCostEur;
   final bool hasSplicedParts;
   final List<String> splicedPartLabels;
+  final int? newBarsToBuy;
+  final int warehouseOffcutsUsed;
 
-  int get barsToBuy => bars.length;
+  /// Number of brand-new stock bars to buy (excludes reused warehouse offcuts).
+  int get barsToBuy => newBarsToBuy ?? bars.length;
+
+  /// Total length (m) of brand-new stock bars to buy.
   double get totalStockMeters => barsToBuy * stockLengthMeters;
 }
 
@@ -147,12 +160,23 @@ class CuttingOptimizationResult {
 
   int get totalBarsToBuy =>
       profiles.fold<int>(0, (sum, p) => sum + p.barsToBuy);
+
+  int get totalWarehouseOffcutsUsed =>
+      profiles.fold<int>(0, (sum, p) => sum + p.warehouseOffcutsUsed);
 }
 
 class _MutableBar {
-  _MutableBar(this.stockLengthMeters);
+  _MutableBar(
+    this.stockLengthMeters, {
+    this.isWarehouseOffcut = false,
+    this.sourceOffcutId,
+    this.offcutCopyIndex = 0,
+  });
 
   final double stockLengthMeters;
+  final bool isWarehouseOffcut;
+  final String? sourceOffcutId;
+  final int offcutCopyIndex;
   final List<PlacedCutPiece> cuts = [];
   double usedMeters = 0.0;
   double kerfMeters = 0.0;
@@ -512,12 +536,20 @@ class CuttingOptimizer {
     FrameJointType? jointType,
     double? hingeGapMm,
     double? centerGapMm,
+    bool? useWarehouseOffcuts,
+    List<OffcutItem>? warehouseOffcuts,
   }) {
     final stockLen =
         (stockLengthMeters ?? estimate.cuttingSettings.stockLengthMeters)
             .clamp(0.5, 24.0);
     final kerf = (kerfMm ?? estimate.cuttingSettings.kerfMm).clamp(0.0, 20.0);
     final kerfM = kerf / 1000.0;
+
+    final effectiveUseOffcuts =
+        useWarehouseOffcuts ?? estimate.cuttingSettings.useWarehouseOffcuts;
+    final availableOffcuts = effectiveUseOffcuts
+        ? (warehouseOffcuts ?? OffcutsStore.instance.items)
+        : const <OffcutItem>[];
 
     final effectiveGateType = gateType ??
         estimate.cuttingSettings.gateType ??
@@ -727,56 +759,136 @@ class CuttingOptimizer {
       // First Fit Decreasing: sort longest -> shortest
       packablePieces.sort((a, b) => b.lengthMeters.compareTo(a.lengthMeters));
 
-      final mutableBars = <_MutableBar>[];
+      // Expand matching warehouse offcuts (sorted shortest -> longest for tightest fit!)
+      final unusedWarehouseBins = <_MutableBar>[];
+      if (effectiveUseOffcuts && availableOffcuts.isNotEmpty) {
+        final normName = metalName.trim().toLowerCase();
+        for (final offcut in availableOffcuts) {
+          final matches = offcut.quantity > 0 &&
+              (offcut.metalId == metalId ||
+                  (normName.isNotEmpty &&
+                      offcut.metalName.trim().toLowerCase() == normName));
+          if (!matches) {
+            continue;
+          }
+          for (int copyIdx = 0; copyIdx < offcut.quantity; copyIdx++) {
+            unusedWarehouseBins.add(
+              _MutableBar(
+                offcut.lengthMeters,
+                isWarehouseOffcut: true,
+                sourceOffcutId: offcut.id,
+                offcutCopyIndex: copyIdx + 1,
+              ),
+            );
+          }
+        }
+        unusedWarehouseBins.sort(
+          (a, b) => a.stockLengthMeters.compareTo(b.stockLengthMeters),
+        );
+      }
+
+      final usedWarehouseBars = <_MutableBar>[];
+      final newStockBars = <_MutableBar>[];
+
       for (final piece in packablePieces) {
         _MutableBar? target;
-        for (final bar in mutableBars) {
+
+        // 1. Try already-opened warehouse offcuts first
+        for (final bar in usedWarehouseBars) {
           if (bar.canFit(piece.lengthMeters, kerfM)) {
             target = bar;
             break;
           }
         }
+
+        // 2. Otherwise pick the tightest-fitting unused warehouse offcut
+        if (target == null && unusedWarehouseBins.isNotEmpty) {
+          for (int idx = 0; idx < unusedWarehouseBins.length; idx++) {
+            if (unusedWarehouseBins[idx].canFit(piece.lengthMeters, kerfM)) {
+              target = unusedWarehouseBins.removeAt(idx);
+              usedWarehouseBars.add(target);
+              break;
+            }
+          }
+        }
+
+        // 3. Fall back to already-opened new stock bars, or open a new stock bar
+        if (target == null) {
+          for (final bar in newStockBars) {
+            if (bar.canFit(piece.lengthMeters, kerfM)) {
+              target = bar;
+              break;
+            }
+          }
+        }
         if (target == null) {
           target = _MutableBar(stockLen);
-          mutableBars.add(target);
+          newStockBars.add(target);
         }
+
         target.add(piece, kerfM);
       }
+
+      final orderedBars = <_MutableBar>[
+        ...usedWarehouseBars,
+        ...newStockBars,
+      ];
 
       final barPlans = <StockBarPlan>[];
       double profileUseful = 0.0;
       double profileKerf = 0.0;
+      double totalConsumedStock = 0.0;
+      int newBarNum = 0;
+      int offcutNum = 0;
 
-      for (int i = 0; i < mutableBars.length; i++) {
-        final b = mutableBars[i];
+      for (final b in orderedBars) {
+        final barLen = b.stockLengthMeters;
         // Account for final cut kerf if there is a leftover offcut on the bar
         double totalKerf = b.kerfMeters;
-        final rawLeft = stockLen - b.usedMeters - totalKerf;
+        final rawLeft = barLen - b.usedMeters - totalKerf;
         if (rawLeft > kerfM + 0.001 && b.cuts.isNotEmpty) {
           totalKerf += kerfM;
         }
-        final remainder = math.max(0.0, stockLen - b.usedMeters - totalKerf);
+        final remainder = math.max(0.0, barLen - b.usedMeters - totalKerf);
 
         profileUseful += b.usedMeters;
         profileKerf += totalKerf;
+        totalConsumedStock += barLen;
+
+        final int idx;
+        final String key;
+        if (b.isWarehouseOffcut) {
+          offcutNum++;
+          idx = offcutNum;
+          key = 'offcut_${metalId}_${b.sourceOffcutId ?? offcutNum}_${b.offcutCopyIndex}';
+        } else {
+          newBarNum++;
+          idx = newBarNum;
+          key = '$metalId#$newBarNum';
+        }
 
         barPlans.add(
           StockBarPlan(
-            barIndex: i + 1,
-            barKey: '$metalId#${i + 1}',
-            stockLengthMeters: stockLen,
+            barIndex: idx,
+            barKey: key,
+            stockLengthMeters: barLen,
             cuts: List<PlacedCutPiece>.unmodifiable(b.cuts),
             usefulMeters: b.usedMeters,
             kerfMeters: totalKerf,
             remainderMeters: remainder,
             hasSplicedPiece: b.cuts.any((c) => c.requiresSplice),
+            isWarehouseOffcut: b.isWarehouseOffcut,
+            sourceOffcutId: b.sourceOffcutId,
           ),
         );
       }
 
-      final totalStock = barPlans.length * stockLen;
-      final totalWaste = math.max(0.0, totalStock - profileUseful);
-      final wastePct = totalStock > 0 ? (totalWaste / totalStock) * 100.0 : 0.0;
+      final newBarsCount = newStockBars.length;
+      final newStockMeters = newBarsCount * stockLen;
+      final totalWaste = math.max(0.0, totalConsumedStock - profileUseful);
+      final wastePct = totalConsumedStock > 0
+          ? (totalWaste / totalConsumedStock) * 100.0
+          : 0.0;
 
       final catalogItem = store.findById(metalId);
       double pricePerM = 0.0;
@@ -802,9 +914,11 @@ class CuttingOptimizer {
           totalWasteMeters: totalWaste,
           wastePercent: wastePct,
           unitPricePerMeter: pricePerM,
-          totalPurchaseCostEur: totalStock * pricePerM,
+          totalPurchaseCostEur: newStockMeters * pricePerM,
           hasSplicedParts: splicedLabels.isNotEmpty,
           splicedPartLabels: splicedLabels,
+          newBarsToBuy: newBarsCount,
+          warehouseOffcutsUsed: usedWarehouseBars.length,
         ),
       );
     }
@@ -812,11 +926,16 @@ class CuttingOptimizer {
     final boughtList = boughtByKey.values.toList();
     final totalStockM =
         profiles.fold<double>(0.0, (sum, p) => sum + p.totalStockMeters);
+    final totalConsumedM = profiles.fold<double>(
+      0.0,
+      (sum, p) =>
+          sum + p.bars.fold<double>(0.0, (bs, b) => bs + b.stockLengthMeters),
+    );
     final totalUsefulM =
         profiles.fold<double>(0.0, (sum, p) => sum + p.totalUsefulMeters);
-    final totalWasteM = math.max(0.0, totalStockM - totalUsefulM);
+    final totalWasteM = math.max(0.0, totalConsumedM - totalUsefulM);
     final overallWastePct =
-        totalStockM > 0 ? (totalWasteM / totalStockM) * 100.0 : 0.0;
+        totalConsumedM > 0 ? (totalWasteM / totalConsumedM) * 100.0 : 0.0;
     final totalLinearCost =
         profiles.fold<double>(0.0, (sum, p) => sum + p.totalPurchaseCostEur);
     final totalBoughtCost =
@@ -862,8 +981,11 @@ class CuttingOptimizer {
     if (result.profiles.isNotEmpty) {
       buf.writeln('METALAS (pilni strypai):');
       for (final p in result.profiles) {
+        final offcutNote = p.warehouseOffcutsUsed > 0
+            ? ' (+${p.warehouseOffcutsUsed} iš sandėliuko)'
+            : '';
         buf.writeln(
-          '- ${p.metalName}: ${p.barsToBuy} vnt. (po ${formatCompactNumber(p.stockLengthMeters)} m = ${formatDecimal(p.totalStockMeters)} m) | Naudinga: ${formatDecimal(p.totalUsefulMeters)} m | Atraižos: ${formatDecimal(p.totalWasteMeters)} m (${p.wastePercent.toStringAsFixed(1)}%)',
+          '- ${p.metalName}: ${p.barsToBuy} vnt. (po ${formatCompactNumber(p.stockLengthMeters)} m = ${formatDecimal(p.totalStockMeters)} m)$offcutNote | Naudinga: ${formatDecimal(p.totalUsefulMeters)} m | Atraižos: ${formatDecimal(p.totalWasteMeters)} m (${p.wastePercent.toStringAsFixed(1)}%)',
         );
         if (p.hasSplicedParts) {
           buf.writeln('  * Dėmesio – reikės sudurti: ${p.splicedPartLabels.join(', ')}');

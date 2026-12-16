@@ -7,6 +7,7 @@ import '../models/metal_item.dart';
 import '../services/cutting_optimizer.dart';
 import '../services/estimate_storage.dart';
 import '../services/metals_store.dart';
+import '../services/offcuts_store.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
@@ -30,6 +31,7 @@ class PjovimoZiniarastisScreen extends StatefulWidget {
 
 class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
   final MetalsStore _metalsStore = MetalsStore.instance;
+  final OffcutsStore _offcutsStore = OffcutsStore.instance;
   final EstimateStorage _storage = EstimateStorage();
 
   late Estimate _estimate;
@@ -40,7 +42,9 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
   late double _hingeGapMm;
   late double _centerGapMm;
   late bool _hasCustomWorkshopOverrides;
+  late bool _useWarehouseOffcuts;
   late Set<String> _completedBarKeys;
+  late Set<String> _savedRemainderBarKeys;
   late List<CutPartSpec> _cutParts;
   late List<EstimateOrnamentSpec> _ornamentSpecs;
 
@@ -50,6 +54,8 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
   void initState() {
     super.initState();
     _metalsStore.ensureLoaded();
+    _offcutsStore.addListener(_onOffcutsChanged);
+    _offcutsStore.ensureLoaded();
     _estimate = widget.estimate;
     final cs = widget.estimate.cuttingSettings;
     final defaults = SettingsService.settingsNotifier.value;
@@ -58,6 +64,7 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
     _kerfMm = cs.kerfMm;
     _gateType = cs.gateType ?? GateCuttingType.inferFromTitle(widget.estimate.title);
     _hasCustomWorkshopOverrides = cs.hasCustomWorkshopOverrides;
+    _useWarehouseOffcuts = cs.useWarehouseOffcuts;
 
     final useSavedWorkshop = cs.hasCustomWorkshopOverrides ||
         cs.jointType != FrameJointType.butt90 ||
@@ -68,6 +75,7 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
     _centerGapMm =
         useSavedWorkshop ? cs.centerGapMm : defaults.defaultCenterGapMm;
     _completedBarKeys = Set<String>.from(cs.completedBarKeys);
+    _savedRemainderBarKeys = Set<String>.from(cs.savedRemainderBarKeys);
 
     final hydrated = CuttingOptimizer.hydrateMissingCutsAndOrnaments(
       estimate: widget.estimate,
@@ -76,6 +84,18 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
     );
     _cutParts = hydrated.cutParts;
     _ornamentSpecs = hydrated.ornamentSpecs;
+  }
+
+  @override
+  void dispose() {
+    _offcutsStore.removeListener(_onOffcutsChanged);
+    super.dispose();
+  }
+
+  void _onOffcutsChanged() {
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   Estimate _buildUpdatedEstimate() {
@@ -92,6 +112,8 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
         hingeGapMm: _hingeGapMm,
         centerGapMm: _centerGapMm,
         hasCustomWorkshopOverrides: _hasCustomWorkshopOverrides,
+        useWarehouseOffcuts: _useWarehouseOffcuts,
+        savedRemainderBarKeys: _savedRemainderBarKeys.toList(),
       ),
     );
   }
@@ -153,15 +175,99 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
     _persistState();
   }
 
-  void _toggleBarCompleted(String barKey) {
+  void _toggleUseWarehouseOffcuts() {
     setState(() {
-      if (_completedBarKeys.contains(barKey)) {
-        _completedBarKeys.remove(barKey);
-      } else {
-        _completedBarKeys.add(barKey);
-      }
+      _useWarehouseOffcuts = !_useWarehouseOffcuts;
     });
     _persistState();
+  }
+
+  Future<void> _saveBarRemainderToWarehouse(
+    ProfileCuttingPlan profile,
+    StockBarPlan bar,
+  ) async {
+    if (bar.remainderMeters < 0.50 ||
+        _savedRemainderBarKeys.contains(bar.barKey)) {
+      return;
+    }
+    await _offcutsStore.addOffcut(
+      metalId: profile.metalId,
+      metalName: profile.metalName,
+      lengthMeters: bar.remainderMeters,
+      quantity: 1,
+    );
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _savedRemainderBarKeys.add(bar.barKey);
+    });
+    await _persistState();
+    if (!mounted) {
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Išsaugota sandėliuke: ${profile.metalName} (${formatDecimal(bar.remainderMeters)} m)',
+        ),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
+  }
+
+  Future<void> _toggleBarCompleted(
+    ProfileCuttingPlan profile,
+    StockBarPlan bar,
+  ) async {
+    final wasCompleted = _completedBarKeys.contains(bar.barKey);
+    setState(() {
+      if (wasCompleted) {
+        _completedBarKeys.remove(bar.barKey);
+      } else {
+        _completedBarKeys.add(bar.barKey);
+      }
+    });
+    await _persistState();
+
+    // When checking off a warehouse offcut as cut, offer 1-tap write-off from warehouse
+    if (!wasCompleted &&
+        bar.isWarehouseOffcut &&
+        bar.sourceOffcutId != null &&
+        mounted) {
+      final confirmWriteOff = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          backgroundColor: AppColors.surface,
+          title: const Text('Nurašyti atraižą iš sandėliuko?'),
+          content: Text(
+            'Pažymėjote, kad „${profile.metalName}“ sandėlio atraiža (${formatDecimal(bar.stockLengthMeters)} m) jau supjauta. Ar nurašyti ją iš Atraižų sandėliuko?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Palikti'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Nurašyti iš sandėliuko'),
+            ),
+          ],
+        ),
+      );
+      if (confirmWriteOff == true && mounted) {
+        await _offcutsStore.decrementOrRemove(bar.sourceOffcutId!);
+        if (!mounted) {
+          return;
+        }
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Sandėlio atraiža nurašyta iš Atraižų sandėliuko.'),
+            behavior: SnackBarBehavior.floating,
+          ),
+        );
+      }
+    }
   }
 
   void _toggleOrnamentMode(int index, OrnamentProductionMode mode) {
@@ -545,6 +651,8 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
       jointType: _jointType,
       hingeGapMm: _hingeGapMm,
       centerGapMm: _centerGapMm,
+      useWarehouseOffcuts: _useWarehouseOffcuts,
+      warehouseOffcuts: _offcutsStore.items,
     );
 
     final isStock6 = (_stockLengthMeters - 6.0).abs() < 0.01;
@@ -813,6 +921,16 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
                               label: 'Atkarpos (${_cutParts.length})',
                               onTap: _openManageCutsSheet,
                             ),
+                            _ActionChipButton(
+                              icon: _useWarehouseOffcuts
+                                  ? Icons.inventory_2_rounded
+                                  : Icons.inventory_2_outlined,
+                              label: _offcutsStore.totalPieces > 0
+                                  ? 'Naudoti sandėlio atraižas (${_offcutsStore.totalPieces})'
+                                  : 'Naudoti sandėlio atraižas',
+                              highlighted: _useWarehouseOffcuts,
+                              onTap: _toggleUseWarehouseOffcuts,
+                            ),
                             if (_ornamentSpecs.isNotEmpty)
                               _ActionChipButton(
                                 icon: _ornamentsExpanded
@@ -999,7 +1117,9 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
                       _CuttingSchemeTab(
                         result: result,
                         completedBarKeys: _completedBarKeys,
+                        savedRemainderBarKeys: _savedRemainderBarKeys,
                         onToggleBar: _toggleBarCompleted,
+                        onSaveRemainder: _saveBarRemainderToWarehouse,
                         onAddCut: () => _openAddOrEditCutSheet(),
                       ),
                     ],
@@ -1148,6 +1268,15 @@ class _PurchaseListTab extends StatelessWidget {
                         color: AppColors.textSecondary,
                       ),
                     ),
+                    if (result.totalWarehouseOffcutsUsed > 0)
+                      Text(
+                        'Iš sandėliuko: ${result.totalWarehouseOffcutsUsed} vnt.',
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF7DD3FC),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -1197,13 +1326,50 @@ class _PurchaseListTab extends StatelessWidget {
                     ),
                     const SizedBox(height: 6),
                     Text(
-                      'Pirkti: ${profile.barsToBuy} vnt. (po ${formatCompactNumber(profile.stockLengthMeters)} m) | Naudinga: ${formatDecimal(profile.totalUsefulMeters)} m | Atraižos: ${formatDecimal(profile.totalWasteMeters)} m (${profile.wastePercent.toStringAsFixed(1)}%)',
+                      profile.barsToBuy == 0 && profile.warehouseOffcutsUsed > 0
+                          ? 'Pirkti: 0 vnt. (užtenka sandėlio atraižų) | Naudinga: ${formatDecimal(profile.totalUsefulMeters)} m | Atraižos: ${formatDecimal(profile.totalWasteMeters)} m (${profile.wastePercent.toStringAsFixed(1)}%)'
+                          : 'Pirkti: ${profile.barsToBuy} vnt. (po ${formatCompactNumber(profile.stockLengthMeters)} m) | Naudinga: ${formatDecimal(profile.totalUsefulMeters)} m | Atraižos: ${formatDecimal(profile.totalWasteMeters)} m (${profile.wastePercent.toStringAsFixed(1)}%)',
                       style: const TextStyle(
                         fontSize: 12.5,
                         height: 1.4,
                         color: AppColors.textSecondary,
                       ),
                     ),
+                    if (profile.warehouseOffcutsUsed > 0) ...[
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0x2238BDF8),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0x6638BDF8)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.inventory_2_rounded,
+                              size: 14,
+                              color: Color(0xFF7DD3FC),
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Panaudota iš sandėliuko: ${profile.warehouseOffcutsUsed} vnt. (neskaičiuojama į pirkimą)',
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: Color(0xFFBAE6FD),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     if (profile.hasSplicedParts) ...[
                       const SizedBox(height: 8),
                       Container(
@@ -1349,13 +1515,18 @@ class _CuttingSchemeTab extends StatelessWidget {
   const _CuttingSchemeTab({
     required this.result,
     required this.completedBarKeys,
+    required this.savedRemainderBarKeys,
     required this.onToggleBar,
+    required this.onSaveRemainder,
     required this.onAddCut,
   });
 
   final CuttingOptimizationResult result;
   final Set<String> completedBarKeys;
-  final ValueChanged<String> onToggleBar;
+  final Set<String> savedRemainderBarKeys;
+  final void Function(ProfileCuttingPlan profile, StockBarPlan bar) onToggleBar;
+  final void Function(ProfileCuttingPlan profile, StockBarPlan bar)
+      onSaveRemainder;
   final VoidCallback onAddCut;
 
   static Color _segmentColor(CutPartCategory category, bool spliced, int idx) {
@@ -1433,7 +1604,9 @@ class _CuttingSchemeTab extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  '${profile.barsToBuy} stryp. · atraižos ${profile.wastePercent.toStringAsFixed(1)}%',
+                  profile.warehouseOffcutsUsed > 0
+                      ? '${profile.barsToBuy} nauji + ${profile.warehouseOffcutsUsed} sand. · lik. ${profile.wastePercent.toStringAsFixed(1)}%'
+                      : '${profile.barsToBuy} stryp. · atraižos ${profile.wastePercent.toStringAsFixed(1)}%',
                   style: const TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -1447,7 +1620,9 @@ class _CuttingSchemeTab extends StatelessWidget {
             _StockBarCard(
               bar: bar,
               completed: completedBarKeys.contains(bar.barKey),
-              onToggle: () => onToggleBar(bar.barKey),
+              isRemainderSaved: savedRemainderBarKeys.contains(bar.barKey),
+              onToggle: () => onToggleBar(profile, bar),
+              onSaveRemainder: () => onSaveRemainder(profile, bar),
               colorResolver: _segmentColor,
             ),
             const SizedBox(height: 10),
@@ -1463,20 +1638,32 @@ class _StockBarCard extends StatelessWidget {
   const _StockBarCard({
     required this.bar,
     required this.completed,
+    required this.isRemainderSaved,
     required this.onToggle,
+    required this.onSaveRemainder,
     required this.colorResolver,
   });
 
   final StockBarPlan bar;
   final bool completed;
+  final bool isRemainderSaved;
   final VoidCallback onToggle;
+  final VoidCallback onSaveRemainder;
   final Color Function(CutPartCategory, bool, int) colorResolver;
 
   @override
   Widget build(BuildContext context) {
     final stock = bar.stockLengthMeters > 0 ? bar.stockLengthMeters : 6.0;
+    final canSaveRemainder = bar.remainderMeters >= 0.50;
 
     return Card(
+      shape: bar.isWarehouseOffcut
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: Color(0xFF38BDF8), width: 1.4),
+            )
+          : null,
+      color: bar.isWarehouseOffcut ? const Color(0xFF132235) : null,
       child: Opacity(
         opacity: completed ? 0.58 : 1.0,
         child: Padding(
@@ -1498,16 +1685,55 @@ class _StockBarCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 6),
                   Expanded(
-                    child: Text(
-                      'Strypas #${bar.barIndex} (${formatCompactNumber(bar.stockLengthMeters)} m)',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w800,
-                        decoration: completed
-                            ? TextDecoration.lineThrough
-                            : TextDecoration.none,
-                        color: AppColors.textPrimary,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            if (bar.isWarehouseOffcut) ...[
+                              Container(
+                                margin: const EdgeInsets.only(right: 6),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0x3338BDF8),
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(
+                                    color: const Color(0x9938BDF8),
+                                  ),
+                                ),
+                                child: const Text(
+                                  'Iš sandėliuko',
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    color: Color(0xFF7DD3FC),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            Expanded(
+                              child: Text(
+                                bar.isWarehouseOffcut
+                                    ? 'Sandėlio atraiža (${formatDecimal(bar.stockLengthMeters)} m)'
+                                    : 'Strypas #${bar.barIndex} (${formatCompactNumber(bar.stockLengthMeters)} m)',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  decoration: completed
+                                      ? TextDecoration.lineThrough
+                                      : TextDecoration.none,
+                                  color: bar.isWarehouseOffcut
+                                      ? const Color(0xFFE0F2FE)
+                                      : AppColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
                   if (bar.hasSplicedPiece)
@@ -1540,6 +1766,43 @@ class _StockBarCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (canSaveRemainder) ...[
+                const SizedBox(height: 6),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: InkWell(
+                    onTap: isRemainderSaved ? null : onSaveRemainder,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isRemainderSaved
+                            ? const Color(0x2622C55E)
+                            : AppColors.accentSoft,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: isRemainderSaved
+                              ? const Color(0x9922C55E)
+                              : AppColors.accent,
+                        ),
+                      ),
+                      child: Text(
+                        isRemainderSaved ? 'Išsaugota ✓' : '+ Į sandėliuką',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          color: isRemainderSaved
+                              ? const Color(0xFF4ADE80)
+                              : AppColors.accent,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 8),
 
               // Proportional color-coded horizontal cutting bar
