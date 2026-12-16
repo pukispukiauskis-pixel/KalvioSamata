@@ -11,6 +11,7 @@ import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_version_badge.dart';
+import 'irankiai_screen.dart';
 
 class PjovimoZiniarastisScreen extends StatefulWidget {
   const PjovimoZiniarastisScreen({
@@ -479,6 +480,42 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
     );
   }
 
+  Future<void> _openWorkshopTools(CuttingOptimizationResult result) async {
+    final innerW = result.leafOuterWidthMm != null
+        ? (result.leafOuterWidthMm! - 2.0 * result.frameProfileWidthMm)
+            .clamp(100.0, 20000.0)
+        : null;
+    final addedCut = await Navigator.of(context).push<CutPartSpec>(
+      MaterialPageRoute(
+        builder: (context) => IrankiaiScreen(
+          initialInnerWidthMm: innerW,
+          initialLeafWidthMm: result.leafOuterWidthMm,
+          initialLeafHeightMm: result.openingHeightMeters != null
+              ? result.openingHeightMeters! * 1000.0
+              : null,
+          returnCutDirectly: true,
+        ),
+      ),
+    );
+    if (addedCut != null && mounted) {
+      setState(() {
+        _cutParts.add(addedCut);
+      });
+      await _persistState();
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Pridėta atkarpa: ${formatDecimal(addedCut.lengthMeters, decimals: 3)} m × ${addedCut.quantity} vnt. (${addedCut.label})',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
+  }
+
   Future<void> _copyPurchaseList(CuttingOptimizationResult result) async {
     final text = CuttingOptimizer.formatPurchaseListText(
       estimateTitle: _estimate.title,
@@ -531,8 +568,16 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
                   Navigator.of(context).pop(_buildUpdatedEstimate()),
               icon: const Icon(Icons.arrow_back_rounded),
             ),
-            actions: const [
-              AppVersionBadge(),
+            actions: [
+              IconButton(
+                onPressed: () => _openWorkshopTools(result),
+                tooltip: 'Įrankiai',
+                icon: const Icon(
+                  Icons.straighten_rounded,
+                  color: AppColors.accent,
+                ),
+              ),
+              const AppVersionBadge(),
             ],
           ),
           body: SafeArea(
@@ -656,6 +701,31 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
                                   ],
                                 ],
                               ),
+                              if (result.leafDiagonalMm != null) ...[
+                                const SizedBox(height: 3),
+                                Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.square_foot_rounded,
+                                      size: 13,
+                                      color: Color(0xFF7DD3FC),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: Text(
+                                        'Varčios įstrižainė (90° patikrai): ${formatDecimal(result.leafDiagonalMm!, decimals: 1)} mm',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: Color(0xFF7DD3FC),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
                               const SizedBox(height: 6),
                               Wrap(
                                 spacing: 5,

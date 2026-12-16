@@ -5,6 +5,7 @@ import '../services/estimate_storage.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
+import '../widgets/app_tools_button.dart';
 import '../widgets/app_version_badge.dart';
 import '../widgets/pdf_proposal_prep_sheet.dart';
 import 'pjovimo_ziniarastis_screen.dart';
@@ -161,6 +162,7 @@ class _SamataScreenState extends State<SamataScreen> {
       appBar: AppBar(
         title: const Text('Kalvio Sąmata'),
         actions: const [
+          AppToolsButton(),
           AppSettingsButton(),
           AppVersionBadge(),
         ],

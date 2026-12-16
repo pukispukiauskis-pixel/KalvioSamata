@@ -520,6 +520,13 @@ class DiPhotoAnalysisResult {
       updatedAt: now,
       metals: lines,
       wastePercent: 10.0,
+      weldingConsumablesEnabled: true,
+      weldingCostMode: workshop.defaultWeldingCostMode,
+      weldingPercent: workshop.defaultWeldingPercent,
+      weldingConsumablesCost:
+          workshop.defaultWeldingCostMode == WeldingCostMode.fixedEur
+              ? workshop.defaultWeldingFixedEur
+              : 0.0,
       laborCost: averageLaborCostEur,
       cutParts: cutParts,
       ornamentSpecs: ornamentSpecs,

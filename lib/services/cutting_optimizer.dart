@@ -6,6 +6,7 @@ import '../models/metal_item.dart';
 import '../models/ornament.dart';
 import '../utils/formatters.dart';
 import 'metals_store.dart';
+import 'workshop_calculators.dart';
 
 class PlacedCutPiece {
   const PlacedCutPiece({
@@ -114,7 +115,9 @@ class CuttingOptimizationResult {
     this.centerGapMm = 20.0,
     this.frameProfileWidthMm = 40.0,
     this.openingWidthMeters,
+    this.openingHeightMeters,
     this.leafOuterWidthMm,
+    this.leafDiagonalMm,
   });
 
   final double stockLengthMeters;
@@ -133,7 +136,11 @@ class CuttingOptimizationResult {
   final double centerGapMm;
   final double frameProfileWidthMm;
   final double? openingWidthMeters;
+  final double? openingHeightMeters;
   final double? leafOuterWidthMm;
+
+  /// Exact gate leaf diagonal in mm (`sqrt(leafWidthMm^2 + leafHeightMm^2)`) for squaring check.
+  final double? leafDiagonalMm;
 
   double get totalPurchaseCostEur =>
       totalLinearPurchaseCostEur + totalBoughtElementsCostEur;
@@ -542,6 +549,14 @@ class CuttingOptimizer {
             centerGapMm: effectiveCenterGapMm,
           )
         : null;
+    final leafDiagonalMm = (leafOuterWidthMm != null &&
+            dims.heightMeters != null &&
+            dims.heightMeters! > 0.05)
+        ? WorkshopCalculators.calculateDiagonal(
+            widthMm: leafOuterWidthMm,
+            heightMm: dims.heightMeters! * 1000.0,
+          )?.diagonalMm
+        : null;
 
     // Group all linear cuts by metalId
     final groupedCuts = <String, List<PlacedCutPiece>>{};
@@ -824,7 +839,9 @@ class CuttingOptimizer {
       centerGapMm: effectiveCenterGapMm,
       frameProfileWidthMm: frameProfileMm,
       openingWidthMeters: dims.widthMeters,
+      openingHeightMeters: dims.heightMeters,
       leafOuterWidthMm: leafOuterWidthMm,
+      leafDiagonalMm: leafDiagonalMm,
     );
   }
 

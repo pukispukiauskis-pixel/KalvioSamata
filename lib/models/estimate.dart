@@ -1,6 +1,30 @@
 import 'cutting_plan.dart';
 import 'metal_item.dart';
 
+enum WeldingCostMode {
+  percentOfMetal,
+  fixedEur;
+
+  String get label => switch (this) {
+        WeldingCostMode.percentOfMetal => '% nuo metalo kainos',
+        WeldingCostMode.fixedEur => 'Fiksuota suma (€)',
+      };
+
+  String get shortLabel => switch (this) {
+        WeldingCostMode.percentOfMetal => '% nuo metalo',
+        WeldingCostMode.fixedEur => 'Fiksuota (€)',
+      };
+
+  static WeldingCostMode fromName(String? value) {
+    for (final mode in values) {
+      if (mode.name == value) {
+        return mode;
+      }
+    }
+    return WeldingCostMode.percentOfMetal;
+  }
+}
+
 enum QuantityUnit {
   meters,
   squareMeters,
@@ -139,6 +163,9 @@ class Estimate {
     this.galvanizingPricePerKg = 1.50,
     this.paintPrimerCost = 0.0,
     this.weldingConsumablesCost = 0.0,
+    this.weldingConsumablesEnabled = true,
+    this.weldingCostMode = WeldingCostMode.fixedEur,
+    this.weldingPercent = 5.0,
     this.laborCost = 0.0,
     this.cutParts = const [],
     this.ornamentSpecs = const [],
@@ -157,6 +184,9 @@ class Estimate {
   final double galvanizingPricePerKg;
   final double paintPrimerCost;
   final double weldingConsumablesCost;
+  final bool weldingConsumablesEnabled;
+  final WeldingCostMode weldingCostMode;
+  final double weldingPercent;
   final double laborCost;
   final List<CutPartSpec> cutParts;
   final List<EstimateOrnamentSpec> ornamentSpecs;
@@ -175,6 +205,9 @@ class Estimate {
     double? galvanizingPricePerKg,
     double? paintPrimerCost,
     double? weldingConsumablesCost,
+    bool? weldingConsumablesEnabled,
+    WeldingCostMode? weldingCostMode,
+    double? weldingPercent,
     double? laborCost,
     List<CutPartSpec>? cutParts,
     List<EstimateOrnamentSpec>? ornamentSpecs,
@@ -195,6 +228,10 @@ class Estimate {
       paintPrimerCost: paintPrimerCost ?? this.paintPrimerCost,
       weldingConsumablesCost:
           weldingConsumablesCost ?? this.weldingConsumablesCost,
+      weldingConsumablesEnabled:
+          weldingConsumablesEnabled ?? this.weldingConsumablesEnabled,
+      weldingCostMode: weldingCostMode ?? this.weldingCostMode,
+      weldingPercent: weldingPercent ?? this.weldingPercent,
       laborCost: laborCost ?? this.laborCost,
       cutParts: cutParts ?? this.cutParts,
       ornamentSpecs: ornamentSpecs ?? this.ornamentSpecs,
@@ -223,8 +260,26 @@ class Estimate {
   double get galvanizingCostEur =>
       galvanizingEnabled ? totalWeightKg * galvanizingPricePerKg : 0.0;
 
+  /// Effective welding & grinding consumables cost (discs, wire, gas):
+  /// 0 when disabled, `% of metal cost` when in percent mode, or fixed €.
+  double get effectiveWeldingConsumablesCostEur {
+    if (!weldingConsumablesEnabled) {
+      return 0.0;
+    }
+    if (weldingCostMode == WeldingCostMode.percentOfMetal) {
+      final pct = weldingPercent.clamp(0.0, 100.0);
+      return ((totalMetalCostEur * (pct / 100.0)) * 100).round() / 100.0;
+    }
+    return weldingConsumablesCost < 0 ? 0.0 : weldingConsumablesCost;
+  }
+
+  /// Client-facing manufacturing & labor cost for PDF proposals:
+  /// welding consumables are folded here and never displayed as a separate line.
+  double get clientManufacturingAndLaborCostEur =>
+      laborCost + effectiveWeldingConsumablesCostEur;
+
   double get additionalCostsEur =>
-      paintPrimerCost + weldingConsumablesCost + laborCost;
+      paintPrimerCost + effectiveWeldingConsumablesCostEur + laborCost;
 
   double get finalTotalEur =>
       totalMetalCostEur + galvanizingCostEur + additionalCostsEur;
@@ -241,6 +296,9 @@ class Estimate {
       'galvanizingPricePerKg': galvanizingPricePerKg,
       'paintPrimerCost': paintPrimerCost,
       'weldingConsumablesCost': weldingConsumablesCost,
+      'weldingConsumablesEnabled': weldingConsumablesEnabled,
+      'weldingCostMode': weldingCostMode.name,
+      'weldingPercent': weldingPercent,
       'laborCost': laborCost,
       'cutParts': cutParts.map((p) => p.toJson()).toList(),
       'ornamentSpecs': ornamentSpecs.map((o) => o.toJson()).toList(),
@@ -274,6 +332,12 @@ class Estimate {
       paintPrimerCost: (json['paintPrimerCost'] as num?)?.toDouble() ?? 0.0,
       weldingConsumablesCost:
           (json['weldingConsumablesCost'] as num?)?.toDouble() ?? 0.0,
+      weldingConsumablesEnabled:
+          (json['weldingConsumablesEnabled'] as bool?) ?? true,
+      weldingCostMode: json['weldingCostMode'] != null
+          ? WeldingCostMode.fromName(json['weldingCostMode'] as String?)
+          : WeldingCostMode.fixedEur,
+      weldingPercent: (json['weldingPercent'] as num?)?.toDouble() ?? 5.0,
       laborCost: (json['laborCost'] as num?)?.toDouble() ?? 0.0,
       cutParts: rawCutParts
           .whereType<Map<String, dynamic>>()

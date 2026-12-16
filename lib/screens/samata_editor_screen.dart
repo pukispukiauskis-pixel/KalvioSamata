@@ -5,6 +5,7 @@ import '../models/estimate.dart';
 import '../models/metal_item.dart';
 import '../services/estimate_storage.dart';
 import '../services/metals_store.dart';
+import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_version_badge.dart';
@@ -41,6 +42,8 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
   late List<EstimateOrnamentSpec> _ornamentSpecs;
   late EstimateCuttingSettings _cuttingSettings;
   late bool _galvanizingEnabled;
+  late bool _weldingEnabled;
+  late WeldingCostMode _weldingCostMode;
   bool _isSaving = false;
 
   bool get _isEditing => widget.initialEstimate != null;
@@ -63,13 +66,20 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
       _paintController.text = existing.paintPrimerCost > 0
           ? formatCompactNumber(existing.paintPrimerCost)
           : '';
-      _weldingController.text = existing.weldingConsumablesCost > 0
-          ? formatCompactNumber(existing.weldingConsumablesCost)
-          : '';
+      _weldingEnabled = existing.weldingConsumablesEnabled;
+      _weldingCostMode = existing.weldingCostMode;
+      if (_weldingCostMode == WeldingCostMode.percentOfMetal) {
+        _weldingController.text = formatCompactNumber(existing.weldingPercent);
+      } else {
+        _weldingController.text = existing.weldingConsumablesCost > 0
+            ? formatCompactNumber(existing.weldingConsumablesCost)
+            : '';
+      }
       _laborController.text = existing.laborCost > 0
           ? formatCompactNumber(existing.laborCost)
           : '';
     } else {
+      final defaults = SettingsService.settingsNotifier.value;
       _metals = [];
       _cutParts = [];
       _ornamentSpecs = [];
@@ -77,6 +87,12 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
       _wasteController.text = '10';
       _galvanizingEnabled = false;
       _galvanizingPriceController.text = '1,50';
+      _weldingEnabled = true;
+      _weldingCostMode = defaults.defaultWeldingCostMode;
+      _weldingController.text =
+          _weldingCostMode == WeldingCostMode.percentOfMetal
+              ? formatCompactNumber(defaults.defaultWeldingPercent)
+              : formatCompactNumber(defaults.defaultWeldingFixedEur);
     }
   }
 
@@ -144,7 +160,15 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
         _galvanizingPriceController.text,
       ),
       paintPrimerCost: parseNonNegativeDouble(_paintController.text),
-      weldingConsumablesCost: parseNonNegativeDouble(_weldingController.text),
+      weldingConsumablesEnabled: _weldingEnabled,
+      weldingCostMode: _weldingCostMode,
+      weldingPercent: _weldingCostMode == WeldingCostMode.percentOfMetal
+          ? parseNonNegativeDouble(_weldingController.text)
+          : (existing?.weldingPercent ??
+              SettingsService.settingsNotifier.value.defaultWeldingPercent),
+      weldingConsumablesCost: _weldingCostMode == WeldingCostMode.fixedEur
+          ? parseNonNegativeDouble(_weldingController.text)
+          : (existing?.weldingConsumablesCost ?? 0.0),
       laborCost: parseNonNegativeDouble(_laborController.text),
       cutParts: List<CutPartSpec>.from(_cutParts),
       ornamentSpecs: List<EstimateOrnamentSpec>.from(_ornamentSpecs),
@@ -687,17 +711,134 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
                         ),
                       ),
                       const SizedBox(height: 12),
-                      TextField(
-                        controller: _weldingController,
-                        keyboardType: const TextInputType.numberWithOptions(
-                          decimal: true,
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
                         ),
-                        onChanged: (_) => setState(() {}),
-                        decoration: const InputDecoration(
-                          labelText: 'Suvirinimo medžiagos / diskai (€)',
-                          hintText: '0,00',
-                          prefixIcon: Icon(Icons.build_circle_outlined),
-                          suffixText: '€',
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceElevated,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _weldingEnabled
+                                ? AppColors.accentSoft
+                                : AppColors.border,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      const Text(
+                                        'Suvirinimo sąnaudos (diskai, viela, dujos)',
+                                        style: TextStyle(
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppColors.textPrimary,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        _weldingEnabled
+                                            ? '${formatDecimal(estimate.effectiveWeldingConsumablesCostEur)} € · PDF faile įskaičiuojama į gamybą'
+                                            : 'Išjungta (0,00 €)',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: _weldingEnabled
+                                              ? FontWeight.w700
+                                              : FontWeight.w500,
+                                          color: _weldingEnabled
+                                              ? AppColors.accent
+                                              : AppColors.textSecondary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Switch(
+                                  value: _weldingEnabled,
+                                  onChanged: (value) {
+                                    setState(() {
+                                      _weldingEnabled = value;
+                                    });
+                                  },
+                                ),
+                              ],
+                            ),
+                            if (_weldingEnabled) ...[
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (final mode in WeldingCostMode.values)
+                                    ChoiceChip(
+                                      label: Text(mode.shortLabel),
+                                      selected: _weldingCostMode == mode,
+                                      selectedColor: AppColors.accent,
+                                      labelStyle: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: _weldingCostMode == mode
+                                            ? const Color(0xFF111317)
+                                            : AppColors.textPrimary,
+                                      ),
+                                      onSelected: (_) {
+                                        if (_weldingCostMode == mode) {
+                                          return;
+                                        }
+                                        final defaults = SettingsService
+                                            .settingsNotifier.value;
+                                        setState(() {
+                                          _weldingCostMode = mode;
+                                          _weldingController.text = mode ==
+                                                  WeldingCostMode.percentOfMetal
+                                              ? formatCompactNumber(
+                                                  defaults.defaultWeldingPercent,
+                                                )
+                                              : formatCompactNumber(
+                                                  defaults
+                                                      .defaultWeldingFixedEur,
+                                                );
+                                        });
+                                      },
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              TextField(
+                                controller: _weldingController,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                onChanged: (_) => setState(() {}),
+                                decoration: InputDecoration(
+                                  labelText: _weldingCostMode ==
+                                          WeldingCostMode.percentOfMetal
+                                      ? 'Suvirinimo sąnaudos (% nuo metalo)'
+                                      : 'Suvirinimo sąnaudos (€)',
+                                  hintText: _weldingCostMode ==
+                                          WeldingCostMode.percentOfMetal
+                                      ? '5'
+                                      : '25,00',
+                                  prefixIcon:
+                                      const Icon(Icons.build_circle_outlined),
+                                  suffixText: _weldingCostMode ==
+                                          WeldingCostMode.percentOfMetal
+                                      ? '%'
+                                      : '€',
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                            ],
+                          ],
                         ),
                       ),
                       const SizedBox(height: 12),

@@ -18,6 +18,7 @@ import '../services/project_media_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
+import '../widgets/app_tools_button.dart';
 import '../widgets/app_version_badge.dart';
 import '../widgets/design_canvas_painter.dart';
 import '../widgets/design_to_estimate_sheet.dart';
@@ -1780,6 +1781,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
             tooltip: 'Centruoti brėžinį',
             icon: const Icon(Icons.center_focus_strong_outlined),
           ),
+          const AppToolsButton(compact: true),
           const AppSettingsButton(),
           const AppVersionBadge(),
         ],

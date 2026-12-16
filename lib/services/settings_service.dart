@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/cutting_plan.dart';
+import '../models/estimate.dart';
 
 enum AiAnalysisProvider {
   gemini,
@@ -78,6 +79,9 @@ class AiSettings {
     this.defaultJointType = FrameJointType.butt90,
     this.defaultHingeGapMm = 25.0,
     this.defaultCenterGapMm = 20.0,
+    this.defaultWeldingCostMode = WeldingCostMode.percentOfMetal,
+    this.defaultWeldingPercent = 5.0,
+    this.defaultWeldingFixedEur = 25.0,
   });
 
   final AiAnalysisProvider analysisProvider;
@@ -103,6 +107,11 @@ class AiSettings {
   final FrameJointType defaultJointType;
   final double defaultHingeGapMm;
   final double defaultCenterGapMm;
+
+  // Welding & grinding consumables defaults ("Suvirinimo ir šlifavimo sąnaudos")
+  final WeldingCostMode defaultWeldingCostMode;
+  final double defaultWeldingPercent;
+  final double defaultWeldingFixedEur;
 
   String get activeAnalysisApiKey => switch (analysisProvider) {
         AiAnalysisProvider.gemini => geminiApiKey.trim(),
@@ -151,6 +160,9 @@ class AiSettings {
     FrameJointType? defaultJointType,
     double? defaultHingeGapMm,
     double? defaultCenterGapMm,
+    WeldingCostMode? defaultWeldingCostMode,
+    double? defaultWeldingPercent,
+    double? defaultWeldingFixedEur,
   }) {
     return AiSettings(
       analysisProvider: analysisProvider ?? this.analysisProvider,
@@ -172,6 +184,12 @@ class AiSettings {
       defaultJointType: defaultJointType ?? this.defaultJointType,
       defaultHingeGapMm: defaultHingeGapMm ?? this.defaultHingeGapMm,
       defaultCenterGapMm: defaultCenterGapMm ?? this.defaultCenterGapMm,
+      defaultWeldingCostMode:
+          defaultWeldingCostMode ?? this.defaultWeldingCostMode,
+      defaultWeldingPercent:
+          defaultWeldingPercent ?? this.defaultWeldingPercent,
+      defaultWeldingFixedEur:
+          defaultWeldingFixedEur ?? this.defaultWeldingFixedEur,
     );
   }
 }
@@ -211,6 +229,12 @@ class SettingsService {
       'kalvio_samata_default_hinge_gap_mm_v1';
   static const String _defaultCenterGapMmPref =
       'kalvio_samata_default_center_gap_mm_v1';
+  static const String _defaultWeldingModePref =
+      'kalvio_samata_default_welding_mode_v1';
+  static const String _defaultWeldingPercentPref =
+      'kalvio_samata_default_welding_percent_v1';
+  static const String _defaultWeldingFixedEurPref =
+      'kalvio_samata_default_welding_fixed_eur_v1';
 
   static final ValueNotifier<bool> hasApiKeyNotifier =
       ValueNotifier<bool>(false);
@@ -269,6 +293,14 @@ class SettingsService {
           (prefs.getDouble(_defaultHingeGapMmPref) ?? 25.0).clamp(0.0, 150.0),
       defaultCenterGapMm:
           (prefs.getDouble(_defaultCenterGapMmPref) ?? 20.0).clamp(0.0, 150.0),
+      defaultWeldingCostMode: WeldingCostMode.fromName(
+        prefs.getString(_defaultWeldingModePref),
+      ),
+      defaultWeldingPercent:
+          (prefs.getDouble(_defaultWeldingPercentPref) ?? 5.0).clamp(0.0, 100.0),
+      defaultWeldingFixedEur:
+          (prefs.getDouble(_defaultWeldingFixedEurPref) ?? 25.0)
+              .clamp(0.0, 10000.0),
     );
 
     settingsNotifier.value = settings;
@@ -311,6 +343,9 @@ class SettingsService {
       defaultJointType: raw.defaultJointType,
       defaultHingeGapMm: raw.defaultHingeGapMm.clamp(0.0, 150.0),
       defaultCenterGapMm: raw.defaultCenterGapMm.clamp(0.0, 150.0),
+      defaultWeldingCostMode: raw.defaultWeldingCostMode,
+      defaultWeldingPercent: raw.defaultWeldingPercent.clamp(0.0, 100.0),
+      defaultWeldingFixedEur: raw.defaultWeldingFixedEur.clamp(0.0, 10000.0),
     );
 
     final prefs = await SharedPreferences.getInstance();
@@ -344,6 +379,18 @@ class SettingsService {
     await prefs.setString(_defaultJointTypePref, cleaned.defaultJointType.name);
     await prefs.setDouble(_defaultHingeGapMmPref, cleaned.defaultHingeGapMm);
     await prefs.setDouble(_defaultCenterGapMmPref, cleaned.defaultCenterGapMm);
+    await prefs.setString(
+      _defaultWeldingModePref,
+      cleaned.defaultWeldingCostMode.name,
+    );
+    await prefs.setDouble(
+      _defaultWeldingPercentPref,
+      cleaned.defaultWeldingPercent,
+    );
+    await prefs.setDouble(
+      _defaultWeldingFixedEurPref,
+      cleaned.defaultWeldingFixedEur,
+    );
 
     settingsNotifier.value = cleaned;
     hasApiKeyNotifier.value = cleaned.geminiApiKey.isNotEmpty;

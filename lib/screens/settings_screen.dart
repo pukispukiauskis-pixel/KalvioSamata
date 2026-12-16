@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/cutting_plan.dart';
+import '../models/estimate.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
@@ -46,6 +47,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _defaultCenterGapController =
       TextEditingController(text: '20');
 
+  // Block 5: Suvirinimo ir šlifavimo sąnaudos
+  WeldingCostMode _defaultWeldingCostMode = WeldingCostMode.percentOfMetal;
+  final TextEditingController _defaultWeldingPercentController =
+      TextEditingController(text: '5');
+  final TextEditingController _defaultWeldingFixedController =
+      TextEditingController(text: '25');
+
   bool _obscureGeminiKey = true;
   bool _obscureOpenaiKey = true;
   bool _obscureAnthropicKey = true;
@@ -75,6 +83,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _businessCityNoteController.dispose();
     _defaultHingeGapController.dispose();
     _defaultCenterGapController.dispose();
+    _defaultWeldingPercentController.dispose();
+    _defaultWeldingFixedController.dispose();
     super.dispose();
   }
 
@@ -107,6 +117,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
           formatCompactNumber(settings.defaultHingeGapMm);
       _defaultCenterGapController.text =
           formatCompactNumber(settings.defaultCenterGapMm);
+
+      _defaultWeldingCostMode = settings.defaultWeldingCostMode;
+      _defaultWeldingPercentController.text =
+          formatCompactNumber(settings.defaultWeldingPercent);
+      _defaultWeldingFixedController.text =
+          formatCompactNumber(settings.defaultWeldingFixedEur);
       _isLoading = false;
     });
   }
@@ -140,6 +156,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _defaultCenterGapController.text,
           fallback: 20.0,
         ),
+        defaultWeldingCostMode: _defaultWeldingCostMode,
+        defaultWeldingPercent: parseNonNegativeDouble(
+          _defaultWeldingPercentController.text,
+          fallback: 5.0,
+        ),
+        defaultWeldingFixedEur: parseNonNegativeDouble(
+          _defaultWeldingFixedController.text,
+          fallback: 25.0,
+        ),
       ),
     );
 
@@ -165,6 +190,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
           formatCompactNumber(saved.defaultHingeGapMm);
       _defaultCenterGapController.text =
           formatCompactNumber(saved.defaultCenterGapMm);
+      _defaultWeldingCostMode = saved.defaultWeldingCostMode;
+      _defaultWeldingPercentController.text =
+          formatCompactNumber(saved.defaultWeldingPercent);
+      _defaultWeldingFixedController.text =
+          formatCompactNumber(saved.defaultWeldingFixedEur);
     });
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -638,6 +668,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 ),
                               ],
                             ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // -------------------------------------------------------
+                    // 5 BLOKAS – Suvirinimo ir šlifavimo sąnaudos
+                    // -------------------------------------------------------
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(18),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const _BlockHeader(
+                              icon: Icons.whatshot_outlined,
+                              title: 'Suvirinimo ir šlifavimo sąnaudos',
+                              subtitle:
+                                  'Numatytosios diskų, vielos ir dujų sąnaudos naujoms sąmatoms (PDF pasiūlyme įskaičiuojamos į gamybos kainą)',
+                            ),
+                            const SizedBox(height: 14),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final mode in WeldingCostMode.values)
+                                  _ProviderSelectChip(
+                                    label: mode.label,
+                                    selected: _defaultWeldingCostMode == mode,
+                                    onTap: () {
+                                      setState(() {
+                                        _defaultWeldingCostMode = mode;
+                                      });
+                                    },
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 14),
+                            if (_defaultWeldingCostMode ==
+                                WeldingCostMode.percentOfMetal)
+                              TextField(
+                                controller: _defaultWeldingPercentController,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                decoration: const InputDecoration(
+                                  labelText: 'Procentas nuo metalo kainos (%)',
+                                  hintText: '5',
+                                  suffixText: '%',
+                                ),
+                              )
+                            else
+                              TextField(
+                                controller: _defaultWeldingFixedController,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                decoration: const InputDecoration(
+                                  labelText: 'Fiksuota suma (€)',
+                                  hintText: '25',
+                                  suffixText: '€',
+                                ),
+                              ),
                           ],
                         ),
                       ),

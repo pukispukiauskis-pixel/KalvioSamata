@@ -460,6 +460,13 @@ class DesignToEstimateBuilder {
       updatedAt: now,
       metals: lines,
       wastePercent: 10.0,
+      weldingConsumablesEnabled: true,
+      weldingCostMode: workshopDefaults.defaultWeldingCostMode,
+      weldingPercent: workshopDefaults.defaultWeldingPercent,
+      weldingConsumablesCost:
+          workshopDefaults.defaultWeldingCostMode == WeldingCostMode.fixedEur
+              ? workshopDefaults.defaultWeldingFixedEur
+              : 0.0,
       cutParts: cutParts,
       ornamentSpecs: ornamentSpecs,
       cuttingSettings: EstimateCuttingSettings(

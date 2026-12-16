@@ -13,6 +13,7 @@ import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
+import '../widgets/app_tools_button.dart';
 import '../widgets/app_version_badge.dart';
 import '../widgets/blueprint_mode_picker_sheet.dart';
 import 'blueprint_1to1_screen.dart';
@@ -485,6 +486,7 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
       appBar: AppBar(
         title: const Text('DI Foto'),
         actions: const [
+          AppToolsButton(),
           AppSettingsButton(),
           AppVersionBadge(),
         ],

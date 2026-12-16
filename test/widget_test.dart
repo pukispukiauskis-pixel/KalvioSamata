@@ -15,7 +15,9 @@ import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/models/ornament.dart';
 import 'package:kalvio_samata/models/placed_metal.dart';
 import 'package:kalvio_samata/screens/blueprint_1to1_screen.dart';
+import 'package:kalvio_samata/screens/irankiai_screen.dart';
 import 'package:kalvio_samata/screens/pjovimo_ziniarastis_screen.dart';
+import 'package:kalvio_samata/screens/samata_editor_screen.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
 import 'package:kalvio_samata/services/blueprint_1to1_service.dart';
 import 'package:kalvio_samata/services/cutting_optimizer.dart';
@@ -30,6 +32,7 @@ import 'package:kalvio_samata/services/metals_store.dart';
 import 'package:kalvio_samata/services/pdf_proposal_service.dart';
 import 'package:kalvio_samata/services/project_media_service.dart';
 import 'package:kalvio_samata/services/settings_service.dart';
+import 'package:kalvio_samata/services/workshop_calculators.dart';
 import 'package:kalvio_samata/widgets/blueprint_mode_picker_sheet.dart';
 import 'package:kalvio_samata/widgets/ornament_painter.dart';
 import 'package:kalvio_samata/widgets/update_dialog.dart';
@@ -2479,9 +2482,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Verify compact "Tarpai ir sujungimas" controls & live formula readout
+      // Verify compact "Tarpai ir sujungimas" controls & live formula readout + diagonal
       expect(find.text('Tarpai ir sujungimas'), findsOneWidget);
       expect(find.text('Varčia: 2565 mm · Prof.: 50 mm'), findsOneWidget);
+      expect(find.text('Varčios įstrižainė (90° patikrai): 2971,4 mm'), findsOneWidget);
       expect(find.text('Dvivėriai'), findsOneWidget);
       expect(find.text('Varteliai'), findsOneWidget);
       expect(find.text('Stumdomi'), findsOneWidget);
@@ -2519,6 +2523,233 @@ void main() {
       await tester.drag(find.byType(Scrollable).last, const Offset(0, 220));
       await tester.pumpAndSettle();
       expect(find.text('2,565 m (Rėmo apačia)'), findsWidgets);
+    },
+  );
+
+  test(
+    'WorkshopCalculators compute exact bar spacing, diagonal, and circular arch roll lengths',
+    () {
+      // 1. Strypų tarpų skaičiuoklė
+      final bars = WorkshopCalculators.calculateBarSpacing(
+        innerFrameWidthMm: 1000.0,
+        barThicknessMm: 12.0,
+        desiredGapMm: 100.0,
+      )!;
+      expect(bars.barCount, 8);
+      expect(bars.spaceCount, 9);
+      expect(bars.exactGapMm, closeTo(100.444, 0.01));
+      expect(bars.centerToCenterMm, closeTo(112.444, 0.01));
+      expect(
+        bars.barCount * bars.barThicknessMm + bars.spaceCount * bars.exactGapMm,
+        closeTo(1000.0, 0.001),
+      );
+
+      // 2. Įstrižainės skaičiuoklė: sqrt(2565^2 + 1500^2) = 2971.401 mm
+      final diag = WorkshopCalculators.calculateDiagonal(
+        widthMm: 2565.0,
+        heightMm: 1500.0,
+      )!;
+      expect(diag.diagonalMm, closeTo(2971.401, 0.05));
+
+      // 3. Arkos ilgio skaičiuoklė (semicircle c=2000, h=1000 -> R=1000, L=pi*1000)
+      final semi = WorkshopCalculators.calculateArchRoll(
+        chordMm: 2000.0,
+        riseMm: 1000.0,
+        bendAllowanceMm: 100.0,
+      )!;
+      expect(semi.radiusMm, closeTo(1000.0, 0.01));
+      expect(semi.netArcLengthMm, closeTo(3141.59, 0.1));
+      expect(semi.fullCutLengthMm, closeTo(3241.59, 0.1));
+
+      // Standard gate arch (c=2465, h=250, allowance=100)
+      final gateArch = WorkshopCalculators.calculateArchRoll(
+        chordMm: 2465.0,
+        riseMm: 250.0,
+        bendAllowanceMm: 100.0,
+      )!;
+      expect(gateArch.radiusMm, closeTo(3163.11, 0.5));
+      expect(gateArch.netArcLengthMm, greaterThan(2530.0));
+      expect(
+        gateArch.fullCutLengthMm,
+        closeTo(gateArch.netArcLengthMm + 100.0, 0.01),
+      );
+    },
+  );
+
+  test(
+    'Welding consumables default to 5% of metal cost, toggle cleanly on Estimate, and fold into manufacturing in PDF',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      // 1. SettingsService defaults & persistence
+      final defaults = await SettingsService.loadAllSettings();
+      expect(defaults.defaultWeldingCostMode, WeldingCostMode.percentOfMetal);
+      expect(defaults.defaultWeldingPercent, 5.0);
+
+      await SettingsService.saveAllSettings(
+        defaults.copyWith(
+          defaultWeldingCostMode: WeldingCostMode.fixedEur,
+          defaultWeldingFixedEur: 35.0,
+        ),
+      );
+      final saved = await SettingsService.loadAllSettings();
+      expect(saved.defaultWeldingCostMode, WeldingCostMode.fixedEur);
+      expect(saved.defaultWeldingFixedEur, 35.0);
+
+      // 2. Estimate % of metal cost math + toggle OFF
+      final est = Estimate(
+        id: 'est_weld_1',
+        title: 'Dvivėriai vartai 4.0 x 1.8 m',
+        createdAt: DateTime(2026, 12, 16),
+        updatedAt: DateTime(2026, 12, 16),
+        wastePercent: 10.0,
+        weldingConsumablesEnabled: true,
+        weldingCostMode: WeldingCostMode.percentOfMetal,
+        weldingPercent: 5.0,
+        laborCost: 300.0,
+        metals: const [
+          EstimateMetalLine(
+            id: 'l1',
+            metalId: 'pipe_50x50x2',
+            metalName: '50x50x2 vamzdis',
+            weightPerUnit: 2.93,
+            pricePerUnit: 10.0,
+            unit: QuantityUnit.meters,
+            quantity: 20.0, // base = 200 €, +10% waste = 220 €
+          ),
+        ],
+      );
+      expect(est.totalMetalCostEur, closeTo(220.0, 0.01));
+      // 5% of 220 € = 11.00 €
+      expect(est.effectiveWeldingConsumablesCostEur, closeTo(11.0, 0.01));
+      expect(est.finalTotalEur, closeTo(220.0 + 11.0 + 300.0, 0.01));
+      expect(est.clientManufacturingAndLaborCostEur, closeTo(311.0, 0.01));
+
+      // Disabled -> 0 €
+      final estDisabled = est.copyWith(weldingConsumablesEnabled: false);
+      expect(estDisabled.effectiveWeldingConsumablesCostEur, 0.0);
+      expect(estDisabled.finalTotalEur, closeTo(220.0 + 300.0, 0.01));
+
+      // JSON round-trip preserves mode, percent, and enabled flag
+      final restored = Estimate.fromJson(est.toJson());
+      expect(restored.weldingConsumablesEnabled, isTrue);
+      expect(restored.weldingCostMode, WeldingCostMode.percentOfMetal);
+      expect(restored.weldingPercent, 5.0);
+      expect(restored.effectiveWeldingConsumablesCostEur, closeTo(11.0, 0.01));
+
+      // 3. PDF extras NEVER show welding consumables as a separate line (folded into manufacturing/labor)
+      final extras = PdfProposalService.buildDetailedExtrasList(est);
+      expect(
+        extras.any(
+          (line) =>
+              line.toLowerCase().contains('suvirin') ||
+              line.toLowerCase().contains('disk') ||
+              line.toLowerCase().contains('viel'),
+        ),
+        isFalse,
+      );
+      expect(extras, contains('Kalvystės ir gamybos darbai'));
+
+      final pdfBytes = await PdfProposalService.generateProposalPdf(
+        estimate: est,
+        settings: const AiSettings(businessName: 'Kalvystės dirbtuvės'),
+        options: const PdfProposalOptions(
+          detailLevel: PdfDetailLevel.detailedMaterials,
+          includeAiPhoto: false,
+          includeBlueprint: false,
+        ),
+      );
+      expect(pdfBytes.length, greaterThan(1000));
+    },
+  );
+
+  testWidgets(
+    'Įrankiai screen opens from top AppBar, computes all 3 calculators, adds rolled arch to cutting plan, and SamataEditor toggles welding consumables',
+    (WidgetTester tester) async {
+      await MetalsStore.instance.ensureLoaded();
+
+      await tester.pumpWidget(
+        const KalvioSamataApp(enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Open "Įrankiai" right from top AppBar
+      expect(find.text('Įrankiai'), findsWidgets);
+      await tester.tap(find.text('Įrankiai').first);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(IrankiaiScreen), findsOneWidget);
+      expect(find.text('Dirbtuvių įrankiai'), findsOneWidget);
+      expect(find.text('Strypų tarpai'), findsOneWidget);
+      expect(find.text('Įstrižainė'), findsOneWidget);
+      expect(find.text('Arkos ilgis'), findsOneWidget);
+
+      // Default bar spacing (2465 mm inner, 12 mm bar, 100 mm gap -> 21 bars, 100,6 mm gap)
+      expect(find.text('100,6 mm'), findsOneWidget);
+      expect(find.text('21 vnt.'), findsOneWidget);
+
+      // Switch to Įstrižainė tab (2565 × 1500 mm -> 2971,4 mm)
+      await tester.tap(find.text('Įstrižainė'));
+      await tester.pumpAndSettle();
+      expect(find.text('2971,4 mm'), findsOneWidget);
+
+      // Switch to Arkos ilgis tab -> add rolled arch to Pjovimo žiniaraštis
+      await tester.tap(find.text('Arkos ilgis'));
+      await tester.pumpAndSettle();
+      expect(find.text('Pilnas pjovimo ilgis su atsarga'), findsOneWidget);
+
+      final addArchBtn = find.text('Pridėti į Pjovimo žiniaraštį');
+      await tester.ensureVisible(addArchBtn);
+      await tester.tap(addArchBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pridėti arką į Pjovimo žiniaraštį'), findsOneWidget);
+      await tester.tap(find.text('Įkelti į Pjovimo žiniaraštį'));
+      await tester.pumpAndSettle();
+
+      // Opens Pjovimo žiniaraštis with the rolled arch cut!
+      expect(find.text('Pjovimo žiniaraštis'), findsOneWidget);
+      expect(find.text('Atkarpos (1)'), findsOneWidget);
+
+      // 2. Verify automatic leaf diagonal in Pjovimo žiniaraštis + welding toggle in SamataEditor
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SamataEditorScreen(
+            initialEstimate: Estimate(
+              id: 'est_weld_ui',
+              title: 'Vartai 5.2 x 1.5 m',
+              createdAt: DateTime(2026, 12, 16),
+              updatedAt: DateTime(2026, 12, 16),
+              weldingConsumablesEnabled: true,
+              weldingCostMode: WeldingCostMode.percentOfMetal,
+              weldingPercent: 5.0,
+              metals: const [
+                EstimateMetalLine(
+                  id: 'm1',
+                  metalId: 'pipe_50x50x2',
+                  metalName: '50x50x2 vamzdis',
+                  weightPerUnit: 2.93,
+                  pricePerUnit: 10.0,
+                  unit: QuantityUnit.meters,
+                  quantity: 10.0,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.scrollUntilVisible(
+        find.text('Suvirinimo sąnaudos (diskai, viela, dujos)'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(
+        find.text('Suvirinimo sąnaudos (diskai, viela, dujos)'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('5,50 €'), findsOneWidget);
     },
   );
 

@@ -646,6 +646,18 @@ class PdfProposalService {
     );
   }
 
+  /// Builds the client-facing extra scope labels for detailed PDF tables.
+  /// Welding consumables (discs, wire, gas) are NEVER shown as a separate line —
+  /// they are folded into manufacturing & labor (`clientManufacturingAndLaborCostEur`).
+  static List<String> buildDetailedExtrasList(Estimate estimate) {
+    return <String>[
+      if (estimate.galvanizingEnabled) 'Karštas cinkavimas',
+      if (estimate.paintPrimerCost > 0) 'Dažai / gruntas',
+      if (estimate.clientManufacturingAndLaborCostEur > 0)
+        'Kalvystės ir gamybos darbai',
+    ];
+  }
+
   static pw.Widget _buildDetailedMaterialsTable({
     required String productTitle,
     required Estimate estimate,
@@ -694,12 +706,7 @@ class PdfProposalService {
       );
     }
 
-    final extras = <String>[
-      if (estimate.galvanizingEnabled) 'Karštas cinkavimas',
-      if (estimate.paintPrimerCost > 0) 'Dažai / gruntas',
-      if (estimate.weldingConsumablesCost > 0) 'Suvirinimo ir šlifavimo medžiagos',
-      if (estimate.laborCost > 0) 'Kalvystės ir surinkimo darbai',
-    ];
+    final extras = buildDetailedExtrasList(estimate);
     if (extras.isNotEmpty) {
       rows.add(
         pw.TableRow(
