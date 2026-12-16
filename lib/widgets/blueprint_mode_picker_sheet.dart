@@ -20,12 +20,13 @@ Future<BlueprintCreationMode?> showBlueprintModePickerSheet(
 ) {
   return showModalBottomSheet<BlueprintCreationMode>(
     context: context,
+    isScrollControlled: true,
     backgroundColor: AppColors.surface,
     shape: const RoundedRectangleBorder(
       borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
     ),
     builder: (context) => SafeArea(
-      child: Padding(
+      child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
         child: Column(
           mainAxisSize: MainAxisSize.min,
