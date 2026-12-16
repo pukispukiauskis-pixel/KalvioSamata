@@ -16,9 +16,11 @@ import 'package:kalvio_samata/models/metal_item.dart';
 import 'package:kalvio_samata/models/offcut_item.dart';
 import 'package:kalvio_samata/models/ornament.dart';
 import 'package:kalvio_samata/models/placed_metal.dart';
+import 'package:kalvio_samata/models/project_tracking.dart';
 import 'package:kalvio_samata/screens/blueprint_1to1_screen.dart';
 import 'package:kalvio_samata/screens/irankiai_screen.dart';
 import 'package:kalvio_samata/screens/pjovimo_ziniarastis_screen.dart';
+import 'package:kalvio_samata/screens/planas_vs_faktas_screen.dart';
 import 'package:kalvio_samata/screens/samata_editor_screen.dart';
 import 'package:kalvio_samata/services/app_update_service.dart';
 import 'package:kalvio_samata/services/blueprint_1to1_service.dart';
@@ -27,6 +29,7 @@ import 'package:kalvio_samata/services/design_2d_extractor_service.dart';
 import 'package:kalvio_samata/services/design_2d_handoff.dart';
 import 'package:kalvio_samata/services/design_to_estimate_builder.dart';
 import 'package:kalvio_samata/services/di_foto_handoff.dart';
+import 'package:kalvio_samata/services/estimate_storage.dart';
 import 'package:kalvio_samata/services/gemini_photo_service.dart';
 import 'package:kalvio_samata/services/hardware_kits_store.dart';
 import 'package:kalvio_samata/services/image_generation_service.dart';
@@ -35,6 +38,7 @@ import 'package:kalvio_samata/services/metals_store.dart';
 import 'package:kalvio_samata/services/offcuts_store.dart';
 import 'package:kalvio_samata/services/pdf_proposal_service.dart';
 import 'package:kalvio_samata/services/project_media_service.dart';
+import 'package:kalvio_samata/services/project_tracking_store.dart';
 import 'package:kalvio_samata/services/settings_service.dart';
 import 'package:kalvio_samata/services/workshop_calculators.dart';
 import 'package:kalvio_samata/widgets/blueprint_mode_picker_sheet.dart';
@@ -62,6 +66,7 @@ void main() {
     MetalsStore.instance.resetForTest();
     OffcutsStore.instance.resetForTest();
     HardwareKitsStore.instance.resetForTest();
+    ProjectTrackingStore.instance.resetForTest();
   });
 
   test('MetalsCatalog contains all 52 default items and computes €/m & €/kg', () {
@@ -3525,6 +3530,257 @@ void main() {
       await tester.tap(find.text('Pjovimo schema'));
       await tester.pumpAndSettle();
       expect(find.textContaining('(S-arka)'), findsWidgets);
+    },
+  );
+
+  test(
+    'ProjectTracking computes background timer, overhead modes, earnings tiers, tips, and persists locally',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      // 1. Settings defaults & persistence for "Uždarbio tikslas ir sąnaudos"
+      final defaults = await SettingsService.loadAllSettings();
+      expect(defaults.targetHourlyRateEur, 25.0);
+      expect(defaults.defaultOverheadMode, OverheadMode.percentOfMetal);
+      expect(defaults.defaultOverheadPercent, 7.0);
+      expect(defaults.defaultOverheadPerHourEur, 2.50);
+
+      await SettingsService.saveAllSettings(
+        defaults.copyWith(
+          targetHourlyRateEur: 30.0,
+          defaultOverheadMode: OverheadMode.perProductionHour,
+          defaultOverheadPerHourEur: 3.0,
+        ),
+      );
+      final reloadedSettings = await SettingsService.loadAllSettings();
+      expect(reloadedSettings.targetHourlyRateEur, 30.0);
+      expect(
+        reloadedSettings.defaultOverheadMode,
+        OverheadMode.perProductionHour,
+      );
+      expect(reloadedSettings.defaultOverheadPerHourEur, 3.0);
+
+      // 2. Auto-population from Estimate + pure metal cost separation
+      final now = DateTime(2026, 12, 16, 8, 0);
+      final estimate = Estimate(
+        id: 'est_pvf_1',
+        title: 'Dvivėriai vartai 4.0 x 1.8 m',
+        createdAt: now,
+        updatedAt: now,
+        wastePercent: 10.0,
+        paintPrimerCost: 50.0,
+        laborCost: 500.0,
+        metals: const [
+          EstimateMetalLine(
+            id: 'm1',
+            metalId: 'pipe_60x40x2',
+            metalName: '60x40x2 vamzdis',
+            metalUnit: MetalUnit.meter,
+            weightPerUnit: 2.93,
+            pricePerUnit: 10.0,
+            unit: QuantityUnit.meters,
+            quantity: 30.0, // pure metal = 300 €
+          ),
+          EstimateMetalLine(
+            id: 'm2',
+            metalId: 'hw_lock',
+            metalName: 'Spyna',
+            metalUnit: MetalUnit.piece,
+            weightPerUnit: 1.5,
+            pricePerUnit: 50.0,
+            unit: QuantityUnit.pieces,
+            quantity: 1.0, // piece hardware = 50 €
+          ),
+        ],
+      );
+
+      final store = ProjectTrackingStore.instance;
+      var rec = store.getOrCreateForEstimate(
+        estimate,
+        const AiSettings(), // defaults: 25 €/h, 7% pure metal, 2.50 €/h
+      );
+      expect(rec.pureMetalCostEur, closeTo(300.0, 0.01));
+      expect(rec.plannedHours, closeTo(20.0, 0.01)); // 500 / 25 = 20 h
+      expect(rec.overheadCostEur(now), closeTo(21.0, 0.01)); // 7% of 300 €
+
+      // 3. Background timestamp timer survives app close / lock (3 hours elapsed)
+      rec = rec.startTimer(now);
+      expect(rec.status, ProjectStatus.inProgress);
+      expect(rec.isTimerRunning, isTrue);
+
+      final threeHoursLater = now.add(const Duration(hours: 3));
+      expect(rec.productionHours(threeHoursLater), closeTo(3.0, 0.001));
+
+      rec = rec.pauseTimer(threeHoursLater);
+      expect(rec.isTimerRunning, isFalse);
+      expect(rec.productionSeconds, 3 * 3600);
+
+      // Add 7 more production hours (= 10 h prod) and 2 installation hours (= 12 h total)
+      rec = rec
+          .addSeconds(TimeBucket.production, 7 * 3600, threeHoursLater)
+          .addSeconds(TimeBucket.installation, 2 * 3600, threeHoursLater);
+      expect(rec.totalHours(threeHoursLater), closeTo(12.0, 0.001));
+
+      // Switch overhead to €/val. gamybos -> 10 h * 2.50 = 25.00 € (NOT 12 h!)
+      rec = rec.copyWith(overheadMode: OverheadMode.perProductionHour);
+      expect(rec.overheadCostEur(threeHoursLater), closeTo(25.0, 0.01));
+
+      // Profit = finalTotal (385 + 50 + 500 = 935) - (materials 435 + overhead 25) = 475 €
+      // 475 / 12 h = 39.58 €/h >= 25 €/h -> EarningsTier.good
+      expect(rec.netProfitEur(threeHoursLater), closeTo(475.0, 0.01));
+      expect(rec.realHourlyRateEur(threeHoursLater), closeTo(39.583, 0.01));
+      expect(rec.tier(threeHoursLater), EarningsTier.good);
+      expect(rec.suggestedLaborIncreaseEur(threeHoursLater), 0.0);
+
+      // Push hours to 22 h total + 35 € fuel -> profit 440 / 22 = 20.0 €/h (80% of 25 -> warning!)
+      // Needed to hit 25 €/h at 22 h = 550 - 440 = 110 €
+      rec = rec
+          .addSeconds(TimeBucket.installation, 10 * 3600, threeHoursLater)
+          .copyWith(fuelExtraCostEur: 35.0);
+      expect(rec.realHourlyRateEur(threeHoursLater), closeTo(20.0, 0.05));
+      expect(rec.tier(threeHoursLater), EarningsTier.warning);
+      expect(rec.suggestedLaborIncreaseEur(threeHoursLater), closeTo(110.0, 0.5));
+
+      // Persist & reload from SharedPreferences
+      await store.upsert(rec);
+      await store.reload();
+      final persisted = store.getForEstimate('est_pvf_1');
+      expect(persisted, isNotNull);
+      expect(persisted!.productionSeconds, 10 * 3600);
+      expect(persisted.installationSeconds, 12 * 3600);
+      expect(persisted.overheadMode, OverheadMode.perProductionHour);
+      expect(store.findActiveProject([estimate])?.estimate.id, 'est_pvf_1');
+    },
+  );
+
+  testWidgets(
+    'Planas vs. Faktas opens from Sąmata history, tracks time & overhead toggle, shows active bar and completed badge',
+    (WidgetTester tester) async {
+      final now = DateTime(2026, 12, 16, 10, 0);
+      final estimate = Estimate(
+        id: 'est_pvf_ui',
+        title: 'Vartai 4.0 x 1.8 m',
+        createdAt: now,
+        updatedAt: now,
+        wastePercent: 10.0,
+        paintPrimerCost: 40.0,
+        laborCost: 500.0,
+        metals: const [
+          EstimateMetalLine(
+            id: 'm1',
+            metalId: 'pipe_60x40x2',
+            metalName: '60x40x2 vamzdis',
+            metalUnit: MetalUnit.meter,
+            weightPerUnit: 2.93,
+            pricePerUnit: 10.0,
+            unit: QuantityUnit.meters,
+            quantity: 20.0,
+          ),
+        ],
+      );
+      await EstimateStorage().upsertEstimate(estimate);
+
+      await tester.pumpWidget(
+        const KalvioSamataApp(enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      // Bottom navigation must keep the exact 5 tabs (no extra tab added)
+      expect(find.byType(NavigationDestination), findsNWidgets(5));
+
+      // Scroll to saved card & tap "Planas vs. Faktas"
+      final vScroll = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
+      final pvfBtn = find.text('Planas vs. Faktas');
+      await tester.scrollUntilVisible(pvfBtn, 180, scrollable: vScroll);
+      await tester.ensureVisible(pvfBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(pvfBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(PlanasVsFaktasScreen), findsOneWidget);
+      expect(find.text('LAIKO APSKAITA'), findsOneWidget);
+      expect(find.text('Gamyba (dirbtuvėse)'), findsOneWidget);
+      expect(find.text('Montavimas ir kelionė'), findsOneWidget);
+
+      // Add +8 val. to Gamyba, switch to Montavimas, add +4 val. -> 67% / 33%
+      await tester.tap(find.text('+8 val.'));
+      await tester.pumpAndSettle();
+      expect(find.text('8,0 val.'), findsOneWidget);
+
+      await tester.tap(find.text('Montavimas ir kelionė'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('+4 val.'));
+      await tester.pumpAndSettle();
+      expect(find.text('4,0 val.'), findsOneWidget);
+
+      // Scroll to Dirbtuvių sąnaudos & toggle % <-> €/val. gamybos
+      final pvfScroll = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
+      final overheadToggle = find.byKey(const Key('overhead_mode_toggle'));
+      await tester.scrollUntilVisible(
+        overheadToggle,
+        180,
+        scrollable: pvfScroll,
+      );
+      await tester.ensureVisible(overheadToggle);
+      await tester.pumpAndSettle();
+
+      expect(find.text('% nuo metalo'), findsOneWidget);
+      await tester.tap(overheadToggle);
+      await tester.pumpAndSettle();
+      expect(find.text('€/val. gamybos'), findsOneWidget);
+
+      // Scroll to TIKRASIS UŽDARBIS card -> verify Gamyba 67% · Montavimas 33%
+      final summaryHeading = find.text('TIKRASIS UŽDARBIS');
+      await tester.scrollUntilVisible(
+        summaryHeading,
+        180,
+        scrollable: pvfScroll,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Gamyba 67% · Montavimas 33%'), findsOneWidget);
+
+      // Navigate back to Sąmata -> active project quick bar appears at the top!
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        ),
+        const Offset(0, 400),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('active_bar_timer_toggle')), findsOneWidget);
+
+      // Tap active quick bar -> re-opens Planas vs. Faktas -> tap "Užbaigti projektą"
+      await tester.tap(find.textContaining('Iš viso: 12,0 val.'));
+      await tester.pumpAndSettle();
+
+      final completeBtn = find.text('Užbaigti projektą');
+      final pvfScroll2 = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
+      await tester.scrollUntilVisible(
+        completeBtn,
+        220,
+        scrollable: pvfScroll2,
+      );
+      await tester.ensureVisible(completeBtn);
+      await tester.pumpAndSettle();
+      await tester.tap(completeBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('✓ Užbaigtas'), findsOneWidget);
+
+      // Return to Sąmata -> quick bar gone, completed €/val. badge visible on card!
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('active_bar_timer_toggle')), findsNothing);
+      expect(find.textContaining('€/val.'), findsWidgets);
     },
   );
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/cutting_plan.dart';
 import '../models/estimate.dart';
+import '../models/project_tracking.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
@@ -54,6 +55,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final TextEditingController _defaultWeldingFixedController =
       TextEditingController(text: '25');
 
+  // Block 6: Uždarbio tikslas ir sąnaudos (Planas vs. Faktas)
+  final TextEditingController _targetHourlyRateController =
+      TextEditingController(text: '25');
+  OverheadMode _defaultOverheadMode = OverheadMode.percentOfMetal;
+  final TextEditingController _defaultOverheadPercentController =
+      TextEditingController(text: '7');
+  final TextEditingController _defaultOverheadPerHourController =
+      TextEditingController(text: '2,5');
+
   bool _obscureGeminiKey = true;
   bool _obscureOpenaiKey = true;
   bool _obscureAnthropicKey = true;
@@ -85,6 +95,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _defaultCenterGapController.dispose();
     _defaultWeldingPercentController.dispose();
     _defaultWeldingFixedController.dispose();
+    _targetHourlyRateController.dispose();
+    _defaultOverheadPercentController.dispose();
+    _defaultOverheadPerHourController.dispose();
     super.dispose();
   }
 
@@ -123,6 +136,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           formatCompactNumber(settings.defaultWeldingPercent);
       _defaultWeldingFixedController.text =
           formatCompactNumber(settings.defaultWeldingFixedEur);
+
+      _targetHourlyRateController.text =
+          formatCompactNumber(settings.targetHourlyRateEur);
+      _defaultOverheadMode = settings.defaultOverheadMode;
+      _defaultOverheadPercentController.text =
+          formatCompactNumber(settings.defaultOverheadPercent);
+      _defaultOverheadPerHourController.text =
+          formatCompactNumber(settings.defaultOverheadPerHourEur);
       _isLoading = false;
     });
   }
@@ -165,6 +186,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _defaultWeldingFixedController.text,
           fallback: 25.0,
         ),
+        targetHourlyRateEur: parseNonNegativeDouble(
+          _targetHourlyRateController.text,
+          fallback: 25.0,
+        ).clamp(1.0, 1000.0),
+        defaultOverheadMode: _defaultOverheadMode,
+        defaultOverheadPercent: parseNonNegativeDouble(
+          _defaultOverheadPercentController.text,
+          fallback: 7.0,
+        ),
+        defaultOverheadPerHourEur: parseNonNegativeDouble(
+          _defaultOverheadPerHourController.text,
+          fallback: 2.50,
+        ),
       ),
     );
 
@@ -195,6 +229,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           formatCompactNumber(saved.defaultWeldingPercent);
       _defaultWeldingFixedController.text =
           formatCompactNumber(saved.defaultWeldingFixedEur);
+      _targetHourlyRateController.text =
+          formatCompactNumber(saved.targetHourlyRateEur);
+      _defaultOverheadMode = saved.defaultOverheadMode;
+      _defaultOverheadPercentController.text =
+          formatCompactNumber(saved.defaultOverheadPercent);
+      _defaultOverheadPerHourController.text =
+          formatCompactNumber(saved.defaultOverheadPerHourEur);
     });
 
     ScaffoldMessenger.of(context).showSnackBar(
@@ -732,6 +773,96 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   labelText: 'Fiksuota suma (€)',
                                   hintText: '25',
                                   suffixText: '€',
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // -------------------------------------------------------
+                    // 6 BLOKAS – Uždarbio tikslas ir sąnaudos (Planas vs. Faktas)
+                    // -------------------------------------------------------
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(18),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const _BlockHeader(
+                              icon: Icons.trending_up_rounded,
+                              title: 'Uždarbio tikslas ir sąnaudos',
+                              subtitle:
+                                  'Numatytieji įkainiai „Planas vs. Faktas“ realaus uždarbio apskaitai (tik vidiniam naudojimui)',
+                            ),
+                            const SizedBox(height: 14),
+                            TextField(
+                              controller: _targetHourlyRateController,
+                              keyboardType:
+                                  const TextInputType.numberWithOptions(
+                                decimal: true,
+                              ),
+                              decoration: const InputDecoration(
+                                labelText: 'Tikslinis valandinis įkainis (€/val.)',
+                                hintText: '25',
+                                suffixText: '€/val.',
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            const Text(
+                              'Numatytasis dirbtuvių sąnaudų režimas',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final mode in OverheadMode.values)
+                                  _ProviderSelectChip(
+                                    label: mode.label,
+                                    selected: _defaultOverheadMode == mode,
+                                    onTap: () {
+                                      setState(() {
+                                        _defaultOverheadMode = mode;
+                                      });
+                                    },
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 14),
+                            if (_defaultOverheadMode ==
+                                OverheadMode.percentOfMetal)
+                              TextField(
+                                controller: _defaultOverheadPercentController,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                decoration: const InputDecoration(
+                                  labelText:
+                                      'Dirbtuvių sąnaudos (% nuo gryno metalo)',
+                                  hintText: '7',
+                                  suffixText: '%',
+                                ),
+                              )
+                            else
+                              TextField(
+                                controller: _defaultOverheadPerHourController,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                  decimal: true,
+                                ),
+                                decoration: const InputDecoration(
+                                  labelText:
+                                      'Dirbtuvių sąnaudos (€/val. gamybos)',
+                                  hintText: '2,50',
+                                  suffixText: '€/val.',
                                 ),
                               ),
                           ],

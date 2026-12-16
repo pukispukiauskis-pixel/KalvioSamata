@@ -11,6 +11,7 @@ import 'services/di_foto_handoff.dart';
 import 'services/hardware_kits_store.dart';
 import 'services/metals_store.dart';
 import 'services/offcuts_store.dart';
+import 'services/project_tracking_store.dart';
 import 'services/settings_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/update_dialog.dart';
@@ -108,6 +109,7 @@ class _HomeShellState extends State<HomeShell> {
       MetalsStore.instance.ensureLoaded(),
       OffcutsStore.instance.ensureLoaded(),
       HardwareKitsStore.instance.ensureLoaded(),
+      ProjectTrackingStore.instance.ensureLoaded(),
       SettingsService.loadAllSettings(),
       AppUpdateService.loadCurrentVersion(),
     ]);

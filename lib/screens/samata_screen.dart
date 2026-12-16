@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../models/estimate.dart';
+import '../models/project_tracking.dart';
 import '../services/estimate_storage.dart';
+import '../services/project_tracking_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_settings_button.dart';
@@ -9,6 +13,7 @@ import '../widgets/app_tools_button.dart';
 import '../widgets/app_version_badge.dart';
 import '../widgets/pdf_proposal_prep_sheet.dart';
 import 'pjovimo_ziniarastis_screen.dart';
+import 'planas_vs_faktas_screen.dart';
 import 'samata_editor_screen.dart';
 
 class SamataScreen extends StatefulWidget {
@@ -20,23 +25,57 @@ class SamataScreen extends StatefulWidget {
 
 class _SamataScreenState extends State<SamataScreen> {
   final EstimateStorage _storage = EstimateStorage();
+  final ProjectTrackingStore _trackingStore = ProjectTrackingStore.instance;
   List<Estimate> _estimates = [];
   bool _isLoading = true;
+  Timer? _activeBannerTicker;
+  DateTime _now = DateTime.now();
 
   @override
   void initState() {
     super.initState();
     EstimateStorage.changes.addListener(_loadEstimates);
+    _trackingStore.changes.addListener(_onTrackingChanged);
     _loadEstimates();
   }
 
   @override
   void dispose() {
+    _activeBannerTicker?.cancel();
     EstimateStorage.changes.removeListener(_loadEstimates);
+    _trackingStore.changes.removeListener(_onTrackingChanged);
     super.dispose();
   }
 
+  void _onTrackingChanged() {
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _now = DateTime.now();
+    });
+    _syncActiveBannerTicker();
+  }
+
+  void _syncActiveBannerTicker() {
+    final active = _trackingStore.findActiveProject(_estimates);
+    if (active != null && active.tracking.isTimerRunning) {
+      _activeBannerTicker ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) {
+          return;
+        }
+        setState(() {
+          _now = DateTime.now();
+        });
+      });
+    } else {
+      _activeBannerTicker?.cancel();
+      _activeBannerTicker = null;
+    }
+  }
+
   Future<void> _loadEstimates() async {
+    await _trackingStore.ensureLoaded();
     final loaded = await _storage.loadEstimates();
     if (!mounted) {
       return;
@@ -44,7 +83,26 @@ class _SamataScreenState extends State<SamataScreen> {
     setState(() {
       _estimates = loaded;
       _isLoading = false;
+      _now = DateTime.now();
     });
+    _syncActiveBannerTicker();
+  }
+
+  Future<void> _openPlanasVsFaktas(Estimate estimate) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (context) => PlanasVsFaktasScreen(estimate: estimate),
+      ),
+    );
+    await _loadEstimates();
+  }
+
+  Future<void> _toggleActiveProjectTimer(ProjectTracking tracking) async {
+    final now = DateTime.now();
+    final updated = tracking.isTimerRunning
+        ? tracking.pauseTimer(now)
+        : tracking.startTimer(now);
+    await _trackingStore.upsert(updated);
   }
 
   Future<void> _openEditor({Estimate? estimate}) async {
@@ -142,12 +200,14 @@ class _SamataScreenState extends State<SamataScreen> {
     }
 
     final updated = await _storage.deleteEstimate(estimate.id);
+    await _trackingStore.deleteForEstimate(estimate.id);
     if (!mounted) {
       return;
     }
     setState(() {
       _estimates = updated;
     });
+    _syncActiveBannerTicker();
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('Sąmata ištrinta.'),
@@ -158,6 +218,8 @@ class _SamataScreenState extends State<SamataScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final activeProject = _trackingStore.findActiveProject(_estimates);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('Kalvio Sąmata'),
@@ -171,6 +233,17 @@ class _SamataScreenState extends State<SamataScreen> {
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
+            if (activeProject != null) ...[
+              _ActiveProjectQuickBar(
+                estimate: activeProject.estimate,
+                tracking: activeProject.tracking,
+                now: _now,
+                onTapOpen: () => _openPlanasVsFaktas(activeProject.estimate),
+                onToggleTimer: () =>
+                    _toggleActiveProjectTimer(activeProject.tracking),
+              ),
+              const SizedBox(height: 14),
+            ],
             Container(
               padding: const EdgeInsets.all(22),
               decoration: BoxDecoration(
@@ -359,7 +432,10 @@ class _SamataScreenState extends State<SamataScreen> {
               for (int i = 0; i < _estimates.length; i++) ...[
                 _EstimateCard(
                   estimate: _estimates[i],
+                  tracking: _trackingStore.getForEstimate(_estimates[i].id),
+                  now: _now,
                   onTap: () => _openEditor(estimate: _estimates[i]),
+                  onPlanVsFact: () => _openPlanasVsFaktas(_estimates[i]),
                   onCuttingPlan: () => _openCuttingPlan(estimate: _estimates[i]),
                   onPdfProposal: () => _openPdfProposal(estimate: _estimates[i]),
                   onDelete: () => _confirmDelete(_estimates[i]),
@@ -374,23 +450,152 @@ class _SamataScreenState extends State<SamataScreen> {
   }
 }
 
+class _ActiveProjectQuickBar extends StatelessWidget {
+  const _ActiveProjectQuickBar({
+    required this.estimate,
+    required this.tracking,
+    required this.now,
+    required this.onTapOpen,
+    required this.onToggleTimer,
+  });
+
+  final Estimate estimate;
+  final ProjectTracking tracking;
+  final DateTime now;
+  final VoidCallback onTapOpen;
+  final VoidCallback onToggleTimer;
+
+  @override
+  Widget build(BuildContext context) {
+    final running = tracking.isTimerRunning;
+    final totalSeconds = tracking.liveProductionSeconds(now) +
+        tracking.liveInstallationSeconds(now);
+    final timeLabel = running
+        ? formatDurationHms(tracking.runningSeconds(now))
+        : formatHoursShort(totalSeconds);
+
+    return Material(
+      color: AppColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: running ? AppColors.accent : AppColors.accentSoft,
+          width: running ? 1.5 : 1.2,
+        ),
+      ),
+      child: InkWell(
+        onTap: onTapOpen,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
+          child: Row(
+            children: [
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: running
+                      ? const Color(0xFF4ADE80)
+                      : AppColors.accent,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      estimate.title.isNotEmpty
+                          ? estimate.title
+                          : 'Vykdomas projektas',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      running
+                          ? 'Vykdomas · ${tracking.activeBucket.label} · $timeLabel'
+                          : '● Vykdomas · Iš viso: $timeLabel',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.accent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              IconButton(
+                key: const Key('active_bar_timer_toggle'),
+                onPressed: onToggleTimer,
+                tooltip: running ? 'Pristabdyti laikmatį' : 'Pradėti laikmatį',
+                style: IconButton.styleFrom(
+                  backgroundColor: AppColors.accent,
+                  foregroundColor: const Color(0xFF111317),
+                  minimumSize: const Size(38, 38),
+                  padding: EdgeInsets.zero,
+                ),
+                icon: Icon(
+                  running ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  size: 20,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _EstimateCard extends StatelessWidget {
   const _EstimateCard({
     required this.estimate,
+    required this.tracking,
+    required this.now,
     required this.onTap,
+    required this.onPlanVsFact,
     required this.onCuttingPlan,
     required this.onPdfProposal,
     required this.onDelete,
   });
 
   final Estimate estimate;
+  final ProjectTracking? tracking;
+  final DateTime now;
   final VoidCallback onTap;
+  final VoidCallback onPlanVsFact;
   final VoidCallback onCuttingPlan;
   final VoidCallback onPdfProposal;
   final VoidCallback onDelete;
 
+  Color _badgeColor(EarningsTier tier) => switch (tier) {
+        EarningsTier.good => const Color(0xFF4ADE80),
+        EarningsTier.warning => AppColors.accent,
+        EarningsTier.bad => const Color(0xFFF87171),
+        EarningsTier.unknown => AppColors.textSecondary,
+      };
+
   @override
   Widget build(BuildContext context) {
+    final rec = tracking;
+    final isCompleted = rec?.status == ProjectStatus.completed;
+    final isInProgress = rec != null &&
+        (rec.status == ProjectStatus.inProgress || rec.isTimerRunning);
+    final completedRate = isCompleted ? rec?.realHourlyRateEur(now) : null;
+    final completedTier = isCompleted && rec != null
+        ? rec.tier(now)
+        : EarningsTier.unknown;
+
     return Card(
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -407,32 +612,70 @@ class _EstimateCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          estimate.title,
-                          style: const TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
                           children: [
-                            const Icon(
-                              Icons.calendar_today_outlined,
-                              size: 13,
-                              color: AppColors.textSecondary,
-                            ),
-                            const SizedBox(width: 6),
                             Text(
-                              formatDate(estimate.updatedAt),
+                              estimate.title,
                               style: const TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textSecondary,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary,
                               ),
                             ),
-                            if (estimate.galvanizingEnabled) ...[
-                              const SizedBox(width: 10),
+                            if (completedRate != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _badgeColor(completedTier)
+                                      .withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: _badgeColor(completedTier)
+                                        .withValues(alpha: 0.6),
+                                  ),
+                                ),
+                                child: Text(
+                                  '${formatDecimal(completedRate)} €/val.',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: _badgeColor(completedTier),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.calendar_today_outlined,
+                                  size: 13,
+                                  color: AppColors.textSecondary,
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  formatDate(estimate.updatedAt),
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (estimate.galvanizingEnabled)
                               Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 8,
@@ -451,7 +694,25 @@ class _EstimateCard extends StatelessWidget {
                                   ),
                                 ),
                               ),
-                            ],
+                            if (isInProgress)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.accentSoft,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text(
+                                  '● Vykdomas',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.accent,
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       ],
@@ -464,7 +725,9 @@ class _EstimateCard extends StatelessWidget {
                       color: AppColors.textSecondary,
                     ),
                     onSelected: (value) {
-                      if (value == 'edit') {
+                      if (value == 'plan_vs_fact') {
+                        onPlanVsFact();
+                      } else if (value == 'edit') {
                         onTap();
                       } else if (value == 'cutting') {
                         onCuttingPlan();
@@ -475,6 +738,20 @@ class _EstimateCard extends StatelessWidget {
                       }
                     },
                     itemBuilder: (context) => const [
+                      PopupMenuItem(
+                        value: 'plan_vs_fact',
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.trending_up_rounded,
+                              size: 18,
+                              color: AppColors.accent,
+                            ),
+                            SizedBox(width: 10),
+                            Text('Planas vs. Faktas'),
+                          ],
+                        ),
+                      ),
                       PopupMenuItem(
                         value: 'pdf',
                         child: Row(
@@ -607,6 +884,37 @@ class _EstimateCard extends StatelessWidget {
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: onPlanVsFact,
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.accent,
+                    backgroundColor: AppColors.surfaceElevated,
+                    side: BorderSide(
+                      color: isInProgress
+                          ? AppColors.accent
+                          : AppColors.border,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  icon: const Icon(Icons.trending_up_rounded, size: 17),
+                  label: const Text(
+                    'Planas vs. Faktas',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
               ),
             ],
           ),

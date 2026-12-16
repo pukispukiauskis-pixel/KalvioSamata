@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/cutting_plan.dart';
 import '../models/estimate.dart';
+import '../models/project_tracking.dart';
 
 enum AiAnalysisProvider {
   gemini,
@@ -82,6 +83,10 @@ class AiSettings {
     this.defaultWeldingCostMode = WeldingCostMode.percentOfMetal,
     this.defaultWeldingPercent = 5.0,
     this.defaultWeldingFixedEur = 25.0,
+    this.targetHourlyRateEur = 25.0,
+    this.defaultOverheadMode = OverheadMode.percentOfMetal,
+    this.defaultOverheadPercent = 7.0,
+    this.defaultOverheadPerHourEur = 2.50,
   });
 
   final AiAnalysisProvider analysisProvider;
@@ -112,6 +117,12 @@ class AiSettings {
   final WeldingCostMode defaultWeldingCostMode;
   final double defaultWeldingPercent;
   final double defaultWeldingFixedEur;
+
+  // Planas vs. Faktas defaults ("Uždarbio tikslas ir sąnaudos")
+  final double targetHourlyRateEur;
+  final OverheadMode defaultOverheadMode;
+  final double defaultOverheadPercent;
+  final double defaultOverheadPerHourEur;
 
   String get activeAnalysisApiKey => switch (analysisProvider) {
         AiAnalysisProvider.gemini => geminiApiKey.trim(),
@@ -163,6 +174,10 @@ class AiSettings {
     WeldingCostMode? defaultWeldingCostMode,
     double? defaultWeldingPercent,
     double? defaultWeldingFixedEur,
+    double? targetHourlyRateEur,
+    OverheadMode? defaultOverheadMode,
+    double? defaultOverheadPercent,
+    double? defaultOverheadPerHourEur,
   }) {
     return AiSettings(
       analysisProvider: analysisProvider ?? this.analysisProvider,
@@ -190,6 +205,12 @@ class AiSettings {
           defaultWeldingPercent ?? this.defaultWeldingPercent,
       defaultWeldingFixedEur:
           defaultWeldingFixedEur ?? this.defaultWeldingFixedEur,
+      targetHourlyRateEur: targetHourlyRateEur ?? this.targetHourlyRateEur,
+      defaultOverheadMode: defaultOverheadMode ?? this.defaultOverheadMode,
+      defaultOverheadPercent:
+          defaultOverheadPercent ?? this.defaultOverheadPercent,
+      defaultOverheadPerHourEur:
+          defaultOverheadPerHourEur ?? this.defaultOverheadPerHourEur,
     );
   }
 }
@@ -235,6 +256,14 @@ class SettingsService {
       'kalvio_samata_default_welding_percent_v1';
   static const String _defaultWeldingFixedEurPref =
       'kalvio_samata_default_welding_fixed_eur_v1';
+  static const String _targetHourlyRateEurPref =
+      'kalvio_samata_target_hourly_rate_eur_v1';
+  static const String _defaultOverheadModePref =
+      'kalvio_samata_default_overhead_mode_v1';
+  static const String _defaultOverheadPercentPref =
+      'kalvio_samata_default_overhead_percent_v1';
+  static const String _defaultOverheadPerHourEurPref =
+      'kalvio_samata_default_overhead_per_hour_eur_v1';
 
   static final ValueNotifier<bool> hasApiKeyNotifier =
       ValueNotifier<bool>(false);
@@ -301,6 +330,18 @@ class SettingsService {
       defaultWeldingFixedEur:
           (prefs.getDouble(_defaultWeldingFixedEurPref) ?? 25.0)
               .clamp(0.0, 10000.0),
+      targetHourlyRateEur:
+          (prefs.getDouble(_targetHourlyRateEurPref) ?? 25.0)
+              .clamp(1.0, 1000.0),
+      defaultOverheadMode: OverheadMode.fromName(
+        prefs.getString(_defaultOverheadModePref),
+      ),
+      defaultOverheadPercent:
+          (prefs.getDouble(_defaultOverheadPercentPref) ?? 7.0)
+              .clamp(0.0, 100.0),
+      defaultOverheadPerHourEur:
+          (prefs.getDouble(_defaultOverheadPerHourEurPref) ?? 2.50)
+              .clamp(0.0, 500.0),
     );
 
     settingsNotifier.value = settings;
@@ -346,6 +387,10 @@ class SettingsService {
       defaultWeldingCostMode: raw.defaultWeldingCostMode,
       defaultWeldingPercent: raw.defaultWeldingPercent.clamp(0.0, 100.0),
       defaultWeldingFixedEur: raw.defaultWeldingFixedEur.clamp(0.0, 10000.0),
+      targetHourlyRateEur: raw.targetHourlyRateEur.clamp(1.0, 1000.0),
+      defaultOverheadMode: raw.defaultOverheadMode,
+      defaultOverheadPercent: raw.defaultOverheadPercent.clamp(0.0, 100.0),
+      defaultOverheadPerHourEur: raw.defaultOverheadPerHourEur.clamp(0.0, 500.0),
     );
 
     final prefs = await SharedPreferences.getInstance();
@@ -390,6 +435,22 @@ class SettingsService {
     await prefs.setDouble(
       _defaultWeldingFixedEurPref,
       cleaned.defaultWeldingFixedEur,
+    );
+    await prefs.setDouble(
+      _targetHourlyRateEurPref,
+      cleaned.targetHourlyRateEur,
+    );
+    await prefs.setString(
+      _defaultOverheadModePref,
+      cleaned.defaultOverheadMode.name,
+    );
+    await prefs.setDouble(
+      _defaultOverheadPercentPref,
+      cleaned.defaultOverheadPercent,
+    );
+    await prefs.setDouble(
+      _defaultOverheadPerHourEurPref,
+      cleaned.defaultOverheadPerHourEur,
     );
 
     settingsNotifier.value = cleaned;
