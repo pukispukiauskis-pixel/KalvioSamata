@@ -434,10 +434,10 @@ void main() {
     await tester.pumpAndSettle();
 
     // 10m * 2.93 = 29.30 kg -> +10% waste = 32.23 kg
-    // 10m * 5.86 = 58.60 € -> +10% waste = 64.46 €
+    // 10m * 5.86 = 58.60 € -> +10% waste = 64.46 € -> +5% default welding consumables (3.22 €) = 67.68 €
     expect(find.text('Vartai su nauja kaina'), findsOneWidget);
     expect(find.text('32,23 kg'), findsOneWidget);
-    expect(find.text('64,46 €'), findsOneWidget);
+    expect(find.text('67,68 €'), findsOneWidget);
   });
 
   test('DesignToEstimateBuilder converts sliding gate + ornaments into Estimate', () async {
@@ -1874,6 +1874,8 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).last,
       );
+      await tester.drag(find.byType(Scrollable).last, const Offset(0, -100));
+      await tester.pumpAndSettle();
       expect(find.text('Lankstau pats'), findsOneWidget);
       expect(find.text('Perku'), findsOneWidget);
 
@@ -2699,7 +2701,13 @@ void main() {
       expect(find.text('Pilnas pjovimo ilgis su atsarga'), findsOneWidget);
 
       final addArchBtn = find.text('Pridėti į Pjovimo žiniaraštį');
-      await tester.ensureVisible(addArchBtn);
+      await tester.scrollUntilVisible(
+        addArchBtn,
+        160,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.drag(find.byType(Scrollable).last, const Offset(0, -120));
+      await tester.pumpAndSettle();
       await tester.tap(addArchBtn);
       await tester.pumpAndSettle();
 
