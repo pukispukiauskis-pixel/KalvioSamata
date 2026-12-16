@@ -591,7 +591,7 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
         ? (result.leafOuterWidthMm! - 2.0 * result.frameProfileWidthMm)
             .clamp(100.0, 20000.0)
         : null;
-    final addedCut = await Navigator.of(context).push<CutPartSpec>(
+    final addedCuts = await Navigator.of(context).push<List<CutPartSpec>>(
       MaterialPageRoute(
         builder: (context) => IrankiaiScreen(
           initialInnerWidthMm: innerW,
@@ -603,19 +603,20 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
         ),
       ),
     );
-    if (addedCut != null && mounted) {
+    if (addedCuts != null && addedCuts.isNotEmpty && mounted) {
       setState(() {
-        _cutParts.add(addedCut);
+        _cutParts.addAll(addedCuts);
       });
       await _persistState();
       if (!mounted) {
         return;
       }
+      final summaryText = addedCuts.length == 1
+          ? 'Pridėta atkarpa: ${formatDecimal(addedCuts.first.lengthMeters, decimals: 3)} m × ${addedCuts.first.quantity} vnt. (${addedCuts.first.label})'
+          : 'Pridėta detalių į Pjovimo žiniaraštį: ${addedCuts.length} poz.';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            'Pridėta atkarpa: ${formatDecimal(addedCut.lengthMeters, decimals: 3)} m × ${addedCut.quantity} vnt. (${addedCut.label})',
-          ),
+          content: Text(summaryText),
           behavior: SnackBarBehavior.floating,
         ),
       );

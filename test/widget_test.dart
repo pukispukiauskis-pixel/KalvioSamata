@@ -2995,6 +2995,154 @@ void main() {
     },
   );
 
+  test(
+    'WorkshopCalculators compute stair railing slope, sliding gate geometry, horizontal slats, and neutral-axis ring blanks',
+    () {
+      // 1. Laiptų turėklų skaičiuoklė (H=2040, L=3000 -> 34.2°, 3627.9 mm, post cut 55.8°)
+      final stair = WorkshopCalculators.calculateStairRailing(
+        totalRiseMm: 2040.0,
+        totalRunMm: 3000.0,
+      )!;
+      expect(stair.slopeAngleDeg, closeTo(34.22, 0.05));
+      expect(stair.handrailLengthMm, closeTo(3627.89, 0.1));
+      expect(stair.verticalPostCutAngleDeg, closeTo(55.78, 0.05));
+
+      // 2. Stumdomų (gembinių) vartų geometrija (4500 mm, 35%, 1500 mm)
+      final sg = WorkshopCalculators.calculateSlidingGateGeometry(
+        openingWidthMm: 4500.0,
+        tailPercent: 35.0,
+        gateHeightMm: 1500.0,
+      )!;
+      expect(sg.tailLengthMm, closeTo(1575.0, 0.01));
+      expect(sg.totalRailLengthMm, closeTo(6075.0, 0.01));
+      expect(sg.recommendedRollerSpacingMm, closeTo(1275.0, 0.01));
+      expect(sg.tailDiagonalLengthMm, closeTo(2175.0, 0.05));
+      expect(
+        sg.diagonalBottomAngleDeg + sg.diagonalTopAngleDeg,
+        closeTo(90.0, 0.01),
+      );
+
+      // 3. Horizontalių profilių (žaliuzių) užpildas (1400 × 2465 mm, 80 mm profilis, ~15 mm tarpelis)
+      final slats = WorkshopCalculators.calculateHorizontalSlats(
+        innerFrameHeightMm: 1400.0,
+        innerFrameWidthMm: 2465.0,
+        slatWidthMm: 80.0,
+        desiredGapMm: 15.0,
+      )!;
+      expect(slats.slatCount, 15);
+      expect(slats.exactGapMm, closeTo(12.5, 0.05));
+      expect(slats.totalLinearMeters, closeTo(36.975, 0.01));
+      expect(
+        slats.slatCount * slats.slatWidthMm + slats.spaceCount * slats.exactGapMm,
+        closeTo(1400.0, 0.001),
+      );
+
+      // 4. Žiedų ir lankstomų ruošinių ilgis (neutrali linija)
+      final outerRing = WorkshopCalculators.calculateRingBlank(
+        diameterMm: 150.0,
+        diameterMode: RingDiameterMode.outer,
+        materialThicknessMm: 12.0,
+      )!;
+      expect(outerRing.neutralDiameterMm, closeTo(138.0, 0.01));
+      expect(outerRing.cutLengthMm, closeTo(3.14159265 * 138.0, 0.05));
+
+      final innerRing = WorkshopCalculators.calculateRingBlank(
+        diameterMm: 150.0,
+        diameterMode: RingDiameterMode.inner,
+        materialThicknessMm: 12.0,
+      )!;
+      expect(innerRing.neutralDiameterMm, closeTo(162.0, 0.01));
+      expect(innerRing.cutLengthMm, closeTo(3.14159265 * 162.0, 0.05));
+
+      // Invalid outer diameter <= thickness returns null
+      expect(
+        WorkshopCalculators.calculateRingBlank(
+          diameterMm: 10.0,
+          diameterMode: RingDiameterMode.outer,
+          materialThicknessMm: 12.0,
+        ),
+        isNull,
+      );
+    },
+  );
+
+  testWidgets(
+    'IrankiaiScreen displays all 4 new calculators (Laiptai, Stumdomi, Žaliuzės, Žiedai) and exports cuts to Pjovimo žiniaraštis',
+    (WidgetTester tester) async {
+      await MetalsStore.instance.ensureLoaded();
+
+      // Open directly on Laiptų turėklai (tab index 3)
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: IrankiaiScreen(initialTabIndex: 3),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Laiptų turėklai
+      expect(find.text('34,2°'), findsOneWidget);
+      expect(find.text('55,8°'), findsOneWidget);
+      expect(
+        find.text('Pridėti porankį į Pjovimo žiniaraštį'),
+        findsOneWidget,
+      );
+
+      // 2. Stumdomi vartai (tab index 4)
+      await tester.tap(find.text('Stumdomi vartai'));
+      await tester.pumpAndSettle();
+      expect(find.text('6075 mm (6,075 m)'), findsOneWidget);
+      expect(find.text('1575 mm'), findsOneWidget);
+      expect(find.text('1275 mm'), findsOneWidget);
+      expect(
+        find.text('Pridėti detales į Pjovimo žiniaraštį'),
+        findsOneWidget,
+      );
+
+      // 3. Žaliuzės / lentos (tab index 5)
+      await tester.tap(find.text('Žaliuzės / lentos'));
+      await tester.pumpAndSettle();
+      expect(find.text('12,5 mm'), findsOneWidget);
+      expect(find.text('15 vnt.'), findsOneWidget);
+      expect(find.text('36,98 m'), findsOneWidget);
+
+      // 4. Žiedai / ruošiniai (tab index 6) -> test Išorinis D vs Vidinis D toggle + export!
+      await tester.drag(find.byType(TabBar), const Offset(-260, 0));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Žiedai / ruošiniai'));
+      await tester.pumpAndSettle();
+
+      // Default: Outer D=150, S=12 -> pi * 138 = 433,5 mm
+      expect(find.text('433,5 mm'), findsOneWidget);
+
+      // Switch to Vidinis D -> pi * 162 = 508,9 mm
+      await tester.tap(find.text('Vidinis D'));
+      await tester.pumpAndSettle();
+      expect(find.text('508,9 mm'), findsOneWidget);
+
+      // Export ring blank to Pjovimo žiniaraštis
+      final addRingBtn = find.text('Pridėti į Pjovimo žiniaraštį');
+      await tester.scrollUntilVisible(
+        addRingBtn,
+        160,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.drag(find.byType(Scrollable).last, const Offset(0, -120));
+      await tester.pumpAndSettle();
+      await tester.tap(addRingBtn);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Pridėti žiedo ruošinį į Pjovimo žiniaraštį'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Įkelti į Pjovimo žiniaraštį'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pjovimo žiniaraštis'), findsOneWidget);
+      expect(find.text('Atkarpos (1)'), findsOneWidget);
+    },
+  );
+
   testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (
     WidgetTester tester,
   ) async {
