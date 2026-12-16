@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../models/cutting_plan.dart';
@@ -49,12 +51,26 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
   late final TextEditingController _diagWidthController;
   late final TextEditingController _diagHeightController;
 
-  // 3. Arkos ilgio skaičiuoklė
+  // 3. Arkos ilgio ir strypų po arka skaičiuoklė
+  ArchType _archType = ArchType.simple;
   late final TextEditingController _archChordController;
   final TextEditingController _archRiseController =
       TextEditingController(text: '250');
   final TextEditingController _archAllowanceController =
       TextEditingController(text: '100');
+
+  // 3b. Vertikalūs strypai po arka
+  bool _archBarsEnabled = true;
+  final TextEditingController _archBarThicknessController =
+      TextEditingController(text: '12');
+  final TextEditingController _archBarDesiredGapController =
+      TextEditingController(text: '110');
+  final TextEditingController _archBarBaseHeightController =
+      TextEditingController(text: '1100');
+  final TextEditingController _archBarTrimAllowanceController =
+      TextEditingController(text: '0');
+  int _archLeafCount = 2;
+  String _selectedArchBarMetalId = 'solid_bar_12x12';
 
   // 4. Laiptų turėklų (nuolydžio) skaičiuoklė
   bool _stairBySingleStep = false;
@@ -95,7 +111,11 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
   @override
   void initState() {
     super.initState();
-    _metalsStore.ensureLoaded();
+    _metalsStore.ensureLoaded().then((_) {
+      if (mounted) {
+        setState(() {});
+      }
+    });
 
     final initInner = widget.initialInnerWidthMm ?? 2465.0;
     final initLeafW = widget.initialLeafWidthMm ?? 2565.0;
@@ -128,6 +148,10 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
     _archChordController.dispose();
     _archRiseController.dispose();
     _archAllowanceController.dispose();
+    _archBarThicknessController.dispose();
+    _archBarDesiredGapController.dispose();
+    _archBarBaseHeightController.dispose();
+    _archBarTrimAllowanceController.dispose();
     _stairTotalRiseController.dispose();
     _stairTotalRunController.dispose();
     _stairStepRiseController.dispose();
@@ -281,19 +305,96 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
   }
 
   Future<void> _addArchToCuttingPlan(ArchRollResult result) {
+    final isSCurve = result.archType == ArchType.sCurve;
     final radiusSuffix = result.radiusMm != null
-        ? ' (R ${result.radiusMm!.round()} mm)'
+        ? (isSCurve
+            ? ' (R_S ${result.radiusMm!.round()} mm)'
+            : ' (R ${result.radiusMm!.round()} mm)')
         : '';
+    final labelPrefix = isSCurve ? 'Valcuota S-arka' : 'Valcuota arka';
     return _openSingleCutToCuttingSheet(
-      sheetTitle: 'Pridėti arką į Pjovimo žiniaraštį',
+      sheetTitle: 'Pridėti arkos vamzdį į Pjovimo žiniaraštį',
       lengthMm: result.fullCutLengthMm,
-      defaultQuantity: 2,
+      defaultQuantity: _archLeafCount,
       quantityChoices: const [1, 2, 3, 4],
       preferredMetalId: 'pipe_50x50x2',
       fallbackMetalId: 'pipe_60x40x2',
-      cutLabel: 'Valcuota arka$radiusSuffix',
+      cutLabel: '$labelPrefix$radiusSuffix',
       category: CutPartCategory.frame,
-      adHocTitle: 'Valcuota arka (${result.chordMm.round()} mm)',
+      adHocTitle: '$labelPrefix (${result.chordMm.round()} mm)',
+    );
+  }
+
+  Future<void> _addArchBarsToCuttingPlan(ArchBarsResult result) async {
+    await _metalsStore.ensureLoaded();
+    final estimates = await _storage.loadEstimates();
+    if (!mounted) {
+      return;
+    }
+
+    final linearMetals = _metalsStore.items
+        .where((item) => item.unit == MetalUnit.meter)
+        .toList();
+    if (linearMetals.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Metalų kataloge nėra linijinių profilių.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    final chosenMetal = linearMetals.firstWhere(
+      (m) => m.id == _selectedArchBarMetalId,
+      orElse: () => linearMetals.firstWhere(
+        (m) => m.id == 'solid_bar_12x12',
+        orElse: () => linearMetals.first,
+      ),
+    );
+
+    Estimate? targetEstimate;
+    if (!widget.returnCutDirectly && estimates.isNotEmpty) {
+      final picked = await showModalBottomSheet<({bool confirmed, Estimate? estimate})>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: AppColors.surface,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+        ),
+        builder: (context) => _ArchBarsTargetEstimateSheet(
+          result: result,
+          metalName: chosenMetal.name,
+          savedEstimates: estimates,
+        ),
+      );
+      if (picked == null || !picked.confirmed || !mounted) {
+        return;
+      }
+      targetEstimate = picked.estimate;
+    }
+
+    final ts = DateTime.now().microsecondsSinceEpoch;
+    final tag = result.archType == ArchType.sCurve ? 'S-arka' : 'arka';
+    final cutParts = [
+      for (final bar in result.bars)
+        CutPartSpec(
+          id: 'arch_bar_${ts}_${bar.index}',
+          metalId: chosenMetal.id,
+          metalName: chosenMetal.name,
+          lengthMeters: bar.cutLengthMeters,
+          quantity: bar.quantity,
+          label: 'Strypas #${bar.index} ($tag)',
+          category: CutPartCategory.verticalBar,
+          role: CutPartRole.none,
+        ),
+    ];
+
+    await _deliverCutsToCuttingPlan(
+      cutParts: cutParts,
+      fallbackEstimateTitle:
+          'Strypai po ${result.archType == ArchType.sCurve ? 'S-arka' : 'arka'} (${result.totalBarCount} vnt.)',
+      targetEstimate: targetEstimate,
     );
   }
 
@@ -467,11 +568,30 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
       widthMm: parseNonNegativeDouble(_diagWidthController.text),
       heightMm: parseNonNegativeDouble(_diagHeightController.text),
     );
+    final archWidthMm = parseNonNegativeDouble(_archChordController.text);
+    final archRiseMm = parseNonNegativeDouble(_archRiseController.text);
     final archResult = WorkshopCalculators.calculateArchRoll(
-      chordMm: parseNonNegativeDouble(_archChordController.text),
-      riseMm: parseNonNegativeDouble(_archRiseController.text),
+      chordMm: archWidthMm,
+      riseMm: archRiseMm,
       bendAllowanceMm: parseNonNegativeDouble(_archAllowanceController.text),
+      archType: _archType,
     );
+    final archBarsResult = _archBarsEnabled
+        ? WorkshopCalculators.calculateArchVerticalBars(
+            archType: _archType,
+            innerWidthMm: archWidthMm,
+            archRiseMm: archRiseMm,
+            barThicknessMm:
+                parseNonNegativeDouble(_archBarThicknessController.text),
+            desiredGapMm:
+                parseNonNegativeDouble(_archBarDesiredGapController.text),
+            baseBarHeightMm:
+                parseNonNegativeDouble(_archBarBaseHeightController.text),
+            trimAllowanceMm:
+                parseNonNegativeDouble(_archBarTrimAllowanceController.text),
+            leafCount: _archLeafCount,
+          )
+        : null;
 
     final stairRiseMm = _stairBySingleStep
         ? parseNonNegativeDouble(_stairStepRiseController.text) *
@@ -539,7 +659,7 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
             children: [
               _buildBarSpacingTab(barResult),
               _buildDiagonalTab(diagResult),
-              _buildArchRollTab(archResult),
+              _buildArchRollTab(archResult, archBarsResult),
               _buildStairRailingTab(stairResult),
               _buildSlidingGateTab(slidingResult),
               _buildHorizontalSlatsTab(slatsResult),
@@ -739,9 +859,22 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
     );
   }
 
-  Widget _buildArchRollTab(ArchRollResult? result) {
+  Widget _buildArchRollTab(
+    ArchRollResult? result,
+    ArchBarsResult? barsResult,
+  ) {
+    final isSCurve = _archType == ArchType.sCurve;
+    final linearMetals = _metalsStore.items
+        .where((item) => item.unit == MetalUnit.meter)
+        .toList();
+    final activeBarMetalId = linearMetals.any((m) => m.id == _selectedArchBarMetalId)
+        ? _selectedArchBarMetalId
+        : (linearMetals.any((m) => m.id == 'solid_bar_12x12')
+            ? 'solid_bar_12x12'
+            : (linearMetals.isNotEmpty ? linearMetals.first.id : null));
+
     return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 16, 18, 28),
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 32),
       children: [
         Card(
           child: Padding(
@@ -753,16 +886,31 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
                   icon: Icons.architecture_rounded,
                   title: 'Arkos ilgio skaičiuoklė (valcavimui)',
                   subtitle:
-                      'Apskaičiuoja valcavimo spindulį R, grynąjį arkos ilgį ir pilną pjovimo ilgį su atsarga galams.',
+                      'Paprastos arba S formos (dvigubo linkio) arkos valcavimo spindulys, ilgis ir strypai po arka.',
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    for (final type in ArchType.values)
+                      _SelectPill(
+                        label: type.label,
+                        selected: _archType == type,
+                        onTap: () => setState(() => _archType = type),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 12),
                 TextField(
                   controller: _archChordController,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
                   onChanged: (_) => setState(() {}),
-                  decoration: const InputDecoration(
-                    labelText: 'Arkos plotis / styga (mm)',
+                  decoration: InputDecoration(
+                    labelText: _archLeafCount == 1
+                        ? 'Angos / arkos vidinis plotis W (mm)'
+                        : 'Vienos varčios vidinis plotis W (mm)',
                     hintText: 'pvz., 2465',
                     suffixText: 'mm',
                   ),
@@ -778,7 +926,7 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
                         ),
                         onChanged: (_) => setState(() {}),
                         decoration: const InputDecoration(
-                          labelText: 'Pakilimo aukštis (mm)',
+                          labelText: 'Pakilimo aukštis H (mm)',
                           hintText: '250',
                           suffixText: 'mm',
                         ),
@@ -793,7 +941,7 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
                         ),
                         onChanged: (_) => setState(() {}),
                         decoration: const InputDecoration(
-                          labelText: 'Atsarga galams (mm)',
+                          labelText: 'Atsarga valcų galams (mm)',
                           hintText: '100',
                           suffixText: 'mm',
                         ),
@@ -801,6 +949,24 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
                     ),
                   ],
                 ),
+                if (result != null) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    height: 92,
+                    decoration: BoxDecoration(
+                      color: AppColors.background,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: CustomPaint(
+                      painter: _ArchSchematicPainter(
+                        archResult: result,
+                        barsResult: barsResult,
+                      ),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -813,19 +979,35 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
                 '${formatDecimal(result.fullCutLengthMm, decimals: 1)} mm',
             rows: [
               _ResultMetricRow(
-                label: 'Lenkimo spindulys R',
+                label: isSCurve
+                    ? 'Lenkimo spindulys R_S (kiekvienai pusei)'
+                    : 'Lenkimo spindulys R',
                 value: result.radiusMm != null
                     ? '${formatDecimal(result.radiusMm!, decimals: 1)} mm'
                     : 'Tiesi atkarpa (∞)',
                 bold: true,
               ),
+              if (isSCurve && result.inflectionPointXmm != null) ...[
+                _ResultMetricRow(
+                  label: 'Perėjimo (apvertimo) taškas (W / 2)',
+                  value:
+                      '${formatDecimal(result.inflectionPointXmm!, decimals: 1)} mm',
+                  bold: true,
+                ),
+                if (result.rollerFlipMarkMm != null)
+                  _ResultMetricRow(
+                    label: 'Apvertimo žyma ant vamzdžio (su atsarga)',
+                    value:
+                        '${formatDecimal(result.rollerFlipMarkMm!, decimals: 1)} mm nuo galo',
+                  ),
+              ],
               _ResultMetricRow(
                 label: 'Grynasis arkos ilgis',
                 value:
                     '${formatDecimal(result.netArcLengthMm, decimals: 1)} mm',
               ),
               _ResultMetricRow(
-                label: 'Atsarga lenkimo galams',
+                label: 'Atsarga valcų galams',
                 value: '+${formatCompactNumber(result.bendAllowanceMm)} mm',
               ),
               _ResultMetricRow(
@@ -836,16 +1018,302 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
               ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 12),
           FilledButton.icon(
             onPressed: () => _addArchToCuttingPlan(result),
             icon: const Icon(Icons.content_cut_rounded),
-            label: const Text('Pridėti į Pjovimo žiniaraštį'),
+            label: const Text('Pridėti arkos vamzdį į Pjovimo žiniaraštį'),
           ),
         ] else
           const _EmptyCalcHint(
-            text: 'Įveskite arkos plotį (stygą) ir pakilimo aukštį milimetrais.',
+            text: 'Įveskite varčios vidinį plotį W ir pakilimo aukštį H milimetrais.',
           ),
+
+        // -------------------------------------------------------------------
+        // 3B. VERTIKALIŲ STRYPŲ PO ARKA SKAIČIUOKLĖ
+        // -------------------------------------------------------------------
+        const SizedBox(height: 18),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: BoxDecoration(
+                        color: AppColors.accentSoft,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.bar_chart_rounded,
+                        color: AppColors.accent,
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Vertikalūs strypai po arka',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                          Text(
+                            'Tikslūs skirtingo ilgio strypai su vienodais tarpais',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: _archBarsEnabled,
+                      onChanged: (v) => setState(() => _archBarsEnabled = v),
+                    ),
+                  ],
+                ),
+                if (_archBarsEnabled) ...[
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _archBarThicknessController,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Strypo storis (mm)',
+                            hintText: '12',
+                            suffixText: 'mm',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: _archBarDesiredGapController,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Norimas tarpas (mm)',
+                            hintText: '110',
+                            suffixText: 'mm',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 3,
+                        child: TextField(
+                          controller: _archBarBaseHeightController,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Bazinis aukštis prie šono (mm)',
+                            hintText: '1100',
+                            suffixText: 'mm',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: TextField(
+                          controller: _archBarTrimAllowanceController,
+                          keyboardType: const TextInputType.numberWithOptions(
+                            decimal: true,
+                          ),
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Atsarga (mm)',
+                            hintText: '0',
+                            suffixText: 'mm',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Varčių skaičius',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      _SelectPill(
+                        label: '1 varčia (×1)',
+                        selected: _archLeafCount == 1,
+                        onTap: () => setState(() => _archLeafCount = 1),
+                      ),
+                      _SelectPill(
+                        label: '2 simetriškos varčios (×2)',
+                        selected: _archLeafCount == 2,
+                        onTap: () => setState(() => _archLeafCount = 2),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+
+        if (_archBarsEnabled && barsResult != null) ...[
+          const SizedBox(height: 12),
+          _ResultCard(
+            accentLabel: 'Tikslus tarpas tarp strypų po arka',
+            accentValue:
+                '${formatDecimal(barsResult.exactGapMm, decimals: 1)} mm',
+            rows: [
+              _ResultMetricRow(
+                label: 'Strypų skaičius (1 varčioje)',
+                value: '${barsResult.barsPerLeaf} vnt.',
+                bold: true,
+              ),
+              _ResultMetricRow(
+                label: 'Žingsnis (nuo centro iki centro)',
+                value:
+                    '${formatDecimal(barsResult.centerToCenterMm, decimals: 1)} mm',
+              ),
+              _ResultMetricRow(
+                label: 'Bendras strypų kiekis (×${barsResult.leafCount})',
+                value: '${barsResult.totalBarCount} vnt.',
+                bold: true,
+              ),
+              _ResultMetricRow(
+                label: 'Bendras bėginių metrų ilgis',
+                value: '${formatDecimal(barsResult.totalLinearMeters, decimals: 2)} m',
+                bold: true,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Strypų ilgiai (iš kairės į dešinę)',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      Text(
+                        barsResult.archType.shortLabel,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final bar in barsResult.bars)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceElevated,
+                            borderRadius: BorderRadius.circular(9),
+                            border: Border.all(color: AppColors.border),
+                          ),
+                          child: Text(
+                            '#${bar.index}: ${bar.roundedCutLengthMm} mm (${bar.quantity} vnt.)',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (linearMetals.isNotEmpty && activeBarMetalId != null) ...[
+                    const SizedBox(height: 14),
+                    DropdownButtonFormField<String>(
+                      initialValue: activeBarMetalId,
+                      dropdownColor: AppColors.surfaceElevated,
+                      decoration: const InputDecoration(
+                        labelText: 'Strypų metalo profilis',
+                      ),
+                      items: [
+                        for (final item in linearMetals)
+                          DropdownMenuItem(
+                            value: item.id,
+                            child: Text(
+                              item.name,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) {
+                          setState(() => _selectedArchBarMetalId = val);
+                        }
+                      },
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: () => _addArchBarsToCuttingPlan(barsResult),
+                    icon: const Icon(Icons.playlist_add_check_rounded),
+                    label: const Text(
+                      'Perkelti visus strypus į Pjovimo žiniaraštį',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ] else if (_archBarsEnabled) ...[
+          const SizedBox(height: 10),
+          const _EmptyCalcHint(
+            text:
+                'Įveskite bazinį strypo aukštį prie šono ir pageidaujamą tarpą milimetrais.',
+          ),
+        ],
       ],
     );
   }
@@ -2041,6 +2509,257 @@ class _EmptyCalcHint extends StatelessWidget {
       child: Text(
         text,
         style: const TextStyle(fontSize: 13, color: AppColors.textSecondary),
+      ),
+    );
+  }
+}
+
+class _ArchSchematicPainter extends CustomPainter {
+  const _ArchSchematicPainter({
+    required this.archResult,
+    required this.barsResult,
+  });
+
+  final ArchRollResult archResult;
+  final ArchBarsResult? barsResult;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const double padX = 18.0;
+    const double padTop = 14.0;
+    const double padBottom = 14.0;
+    final drawW = math.max(20.0, size.width - padX * 2);
+    final drawH = math.max(20.0, size.height - padTop - padBottom);
+
+    final baseY = size.height - padBottom;
+    final maxRise = math.max(1.0, archResult.riseMm);
+    // Keep a visual base zone for vertical bars and top zone for arch curvature
+    final barZoneH = barsResult != null ? drawH * 0.44 : 0.0;
+    final archZoneH = math.max(12.0, drawH - barZoneH);
+    final archBaseY = baseY - barZoneH;
+
+    double mapX(double xMm) =>
+        padX + (xMm / math.max(1.0, archResult.chordMm)) * drawW;
+    double mapY(double yMm) {
+      if (archResult.riseMm <= 0) {
+        return archBaseY;
+      }
+      return archBaseY - (yMm / maxRise) * archZoneH;
+    }
+
+    // Bottom horizontal baseline
+    final basePaint = Paint()
+      ..color = AppColors.border
+      ..strokeWidth = 1.4;
+    canvas.drawLine(
+      Offset(padX, baseY),
+      Offset(padX + drawW, baseY),
+      basePaint,
+    );
+
+    // Side frame posts
+    final leftTopY = mapY(0.0);
+    final rightTopY = mapY(
+      archResult.archType == ArchType.sCurve ? archResult.riseMm : 0.0,
+    );
+    final framePaint = Paint()
+      ..color = const Color(0xFF64748B)
+      ..strokeWidth = 2.0;
+    canvas.drawLine(Offset(padX, baseY), Offset(padX, leftTopY), framePaint);
+    canvas.drawLine(
+      Offset(padX + drawW, baseY),
+      Offset(padX + drawW, rightTopY),
+      framePaint,
+    );
+
+    // Vertical bars under the arch (if enabled)
+    final bars = barsResult;
+    if (bars != null && bars.bars.isNotEmpty) {
+      final barPaint = Paint()
+        ..color = const Color(0xCC94A3B8)
+        ..strokeWidth = 1.6;
+      for (final bar in bars.bars) {
+        final px = mapX(bar.centerXmm);
+        final pyTop = mapY(bar.archRiseAtXmm);
+        canvas.drawLine(Offset(px, baseY), Offset(px, pyTop), barPaint);
+      }
+    }
+
+    // Arch top rail curve
+    final path = Path();
+    const int steps = 48;
+    for (int i = 0; i <= steps; i++) {
+      final xMm = (i / steps) * archResult.chordMm;
+      final yMm = WorkshopCalculators.archRiseAtX(
+        archType: archResult.archType,
+        widthMm: archResult.chordMm,
+        riseMm: archResult.riseMm,
+        xMm: xMm,
+      );
+      final pt = Offset(mapX(xMm), mapY(yMm));
+      if (i == 0) {
+        path.moveTo(pt.dx, pt.dy);
+      } else {
+        path.lineTo(pt.dx, pt.dy);
+      }
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = AppColors.accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.6
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // Highlight roller flip / inflection point W/2 on S-curve arch
+    if (archResult.archType == ArchType.sCurve) {
+      final midX = mapX(archResult.chordMm / 2.0);
+      final midY = mapY(archResult.riseMm / 2.0);
+      canvas.drawCircle(
+        Offset(midX, midY),
+        4.5,
+        Paint()..color = const Color(0xFF38BDF8),
+      );
+      canvas.drawCircle(
+        Offset(midX, midY),
+        4.5,
+        Paint()
+          ..color = AppColors.background
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.4,
+      );
+      final tp = TextPainter(
+        text: const TextSpan(
+          text: 'W/2 (apvertimas)',
+          style: TextStyle(
+            color: Color(0xFF7DD3FC),
+            fontSize: 9.5,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(
+        canvas,
+        Offset(
+          (midX - tp.width / 2).clamp(padX, size.width - padX - tp.width),
+          math.max(2.0, midY - tp.height - 6.0),
+        ),
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ArchSchematicPainter oldDelegate) =>
+      oldDelegate.archResult.archType != archResult.archType ||
+      oldDelegate.archResult.chordMm != archResult.chordMm ||
+      oldDelegate.archResult.riseMm != archResult.riseMm ||
+      oldDelegate.barsResult?.barsPerLeaf != barsResult?.barsPerLeaf;
+}
+
+class _ArchBarsTargetEstimateSheet extends StatefulWidget {
+  const _ArchBarsTargetEstimateSheet({
+    required this.result,
+    required this.metalName,
+    required this.savedEstimates,
+  });
+
+  final ArchBarsResult result;
+  final String metalName;
+  final List<Estimate> savedEstimates;
+
+  @override
+  State<_ArchBarsTargetEstimateSheet> createState() =>
+      _ArchBarsTargetEstimateSheetState();
+}
+
+class _ArchBarsTargetEstimateSheetState
+    extends State<_ArchBarsTargetEstimateSheet> {
+  Estimate? _selectedEstimate;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedEstimate = widget.savedEstimates.isNotEmpty
+        ? widget.savedEstimates.first
+        : null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.result;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 14, 20, 22),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppColors.border,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              'Perkelti strypus į Pjovimo žiniaraštį',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: AppColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${widget.metalName} · ${r.barsPerLeaf} skirtingi ilgiai × ${r.leafCount} = ${r.totalBarCount} vnt. (${formatDecimal(r.totalLinearMeters, decimals: 2)} m)',
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: AppColors.accent,
+              ),
+            ),
+            const SizedBox(height: 14),
+            DropdownButtonFormField<Estimate?>(
+              initialValue: _selectedEstimate,
+              dropdownColor: AppColors.surfaceElevated,
+              decoration: const InputDecoration(
+                labelText: 'Pridėti prie sąmatos',
+              ),
+              items: [
+                const DropdownMenuItem<Estimate?>(
+                  value: null,
+                  child: Text('Atidaryti kaip atskirą pjovimo schemą'),
+                ),
+                for (final est in widget.savedEstimates)
+                  DropdownMenuItem<Estimate?>(
+                    value: est,
+                    child: Text(
+                      est.title.isNotEmpty ? est.title : 'Sąmata',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (val) => setState(() => _selectedEstimate = val),
+            ),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.of(context).pop((
+                  confirmed: true,
+                  estimate: _selectedEstimate,
+                ));
+              },
+              icon: const Icon(Icons.check_rounded),
+              label: const Text('Perkelti visus strypus'),
+            ),
+          ],
+        ),
       ),
     );
   }

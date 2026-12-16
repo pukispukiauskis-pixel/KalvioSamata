@@ -2710,18 +2710,24 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Pilnas pjovimo ilgis su atsarga'), findsOneWidget);
 
-      final addArchBtn = find.text('Pridėti į Pjovimo žiniaraštį');
+      final addArchBtn = find.text('Pridėti arkos vamzdį į Pjovimo žiniaraštį');
+      final archTabScroll = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
       await tester.scrollUntilVisible(
         addArchBtn,
-        160,
-        scrollable: find.byType(Scrollable).last,
+        180,
+        scrollable: archTabScroll,
       );
-      await tester.drag(find.byType(Scrollable).last, const Offset(0, -120));
+      await tester.drag(archTabScroll, const Offset(0, -140));
       await tester.pumpAndSettle();
       await tester.tap(addArchBtn);
       await tester.pumpAndSettle();
 
-      expect(find.text('Pridėti arką į Pjovimo žiniaraštį'), findsOneWidget);
+      expect(
+        find.text('Pridėti arkos vamzdį į Pjovimo žiniaraštį'),
+        findsWidgets,
+      );
       await tester.tap(find.text('Įkelti į Pjovimo žiniaraštį'));
       await tester.pumpAndSettle();
 
@@ -3374,6 +3380,151 @@ void main() {
       await tester.tap(find.text('2D redaktorius'));
       await tester.pumpAndSettle();
       expect(find.text('2D CAD brėžinys'), findsOneWidget);
+    },
+  );
+
+  test(
+    'WorkshopCalculators compute S-curve double-bend arch and exact variable vertical bars under simple & S arches',
+    () {
+      // 1. S-curve arch exact quarter-circle check: W=1000, H=1000 -> R_S=500, L_net=500*pi
+      final quarterS = WorkshopCalculators.calculateArchRoll(
+        chordMm: 1000.0,
+        riseMm: 1000.0,
+        bendAllowanceMm: 100.0,
+        archType: ArchType.sCurve,
+      )!;
+      expect(quarterS.archType, ArchType.sCurve);
+      expect(quarterS.radiusMm, closeTo(500.0, 0.01));
+      expect(quarterS.netArcLengthMm, closeTo(1570.796, 0.2));
+      expect(quarterS.fullCutLengthMm, closeTo(1670.796, 0.2));
+      expect(quarterS.inflectionPointXmm, closeTo(500.0, 0.01));
+      expect(quarterS.rollerFlipMarkMm, closeTo(quarterS.fullCutLengthMm / 2, 0.01));
+
+      // 2. Realistic double-leaf gate S-arch: W=2465, H=250 -> R_S=(2465^2+250^2)/(4*250)=6138.725
+      final gateS = WorkshopCalculators.calculateArchRoll(
+        chordMm: 2465.0,
+        riseMm: 250.0,
+        bendAllowanceMm: 100.0,
+        archType: ArchType.sCurve,
+      )!;
+      expect(gateS.radiusMm, closeTo(6138.725, 0.2));
+      expect(gateS.netArcLengthMm, greaterThan(2465.0));
+      expect(gateS.inflectionPointXmm, closeTo(1232.5, 0.01));
+
+      // 3. Vertical bars under SIMPLE arch: symmetric left-to-right, tallest in center
+      final simpleBars = WorkshopCalculators.calculateArchVerticalBars(
+        archType: ArchType.simple,
+        innerWidthMm: 2000.0,
+        archRiseMm: 200.0,
+        barThicknessMm: 12.0,
+        desiredGapMm: 110.0,
+        baseBarHeightMm: 1100.0,
+        trimAllowanceMm: 5.0,
+        leafCount: 2,
+      )!;
+      expect(simpleBars.barsPerLeaf, simpleBars.bars.length);
+      expect(simpleBars.totalBarCount, simpleBars.barsPerLeaf * 2);
+      expect(
+        simpleBars.barsPerLeaf * 12.0 +
+            (simpleBars.barsPerLeaf + 1) * simpleBars.exactGapMm,
+        closeTo(2000.0, 0.01),
+      );
+      expect(
+        simpleBars.bars.first.cutLengthMm,
+        closeTo(simpleBars.bars.last.cutLengthMm, 0.01),
+      );
+      final midBar = simpleBars.bars[simpleBars.bars.length ~/ 2];
+      expect(midBar.cutLengthMm, greaterThan(simpleBars.bars.first.cutLengthMm));
+      expect(midBar.cutLengthMm, lessThanOrEqualTo(1100.0 + 200.0 + 5.0 + 0.01));
+
+      // 4. Vertical bars under S-CURVE arch: strictly monotonically rising from hinge to center
+      final sBars = WorkshopCalculators.calculateArchVerticalBars(
+        archType: ArchType.sCurve,
+        innerWidthMm: 2000.0,
+        archRiseMm: 300.0,
+        barThicknessMm: 12.0,
+        desiredGapMm: 110.0,
+        baseBarHeightMm: 1000.0,
+        trimAllowanceMm: 0.0,
+        leafCount: 2,
+      )!;
+      for (int i = 1; i < sBars.bars.length; i++) {
+        expect(
+          sBars.bars[i].cutLengthMm,
+          greaterThan(sBars.bars[i - 1].cutLengthMm),
+        );
+      }
+      expect(sBars.bars.first.cutLengthMm, greaterThan(1000.0));
+      expect(sBars.bars.last.cutLengthMm, lessThan(1300.0));
+      expect(sBars.bars.first.quantity, 2);
+
+      // Single leaf (x1) check
+      final singleLeafBars = WorkshopCalculators.calculateArchVerticalBars(
+        archType: ArchType.sCurve,
+        innerWidthMm: 2000.0,
+        archRiseMm: 300.0,
+        barThicknessMm: 12.0,
+        desiredGapMm: 110.0,
+        baseBarHeightMm: 1000.0,
+        leafCount: 1,
+      )!;
+      expect(singleLeafBars.totalBarCount, singleLeafBars.barsPerLeaf);
+      expect(singleLeafBars.bars.first.quantity, 1);
+      expect(
+        singleLeafBars.totalLinearMeters * 2,
+        closeTo(sBars.totalLinearMeters, 0.01),
+      );
+    },
+  );
+
+  testWidgets(
+    'IrankiaiScreen Arch tab toggles S-curve arch, calculates variable bars, and exports all bars to Pjovimo žiniaraštis',
+    (WidgetTester tester) async {
+      await MetalsStore.instance.ensureLoaded();
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: IrankiaiScreen(initialTabIndex: 2),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Toggle to S formos arka (dvigubo linkio)
+      expect(find.text('Paprasta arka'), findsOneWidget);
+      expect(find.text('S formos arka (dvigubo linkio)'), findsOneWidget);
+
+      await tester.tap(find.text('S formos arka (dvigubo linkio)'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Lenkimo spindulys R_S (kiekvienai pusei)'), findsOneWidget);
+      expect(find.text('Perėjimo (apvertimo) taškas (W / 2)'), findsOneWidget);
+
+      // 2. Scroll to Vertikalūs strypai po arka & verify numbered list + export button
+      final vScroll = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
+      final exportBarsBtn =
+          find.text('Perkelti visus strypus į Pjovimo žiniaraštį');
+      await tester.scrollUntilVisible(
+        exportBarsBtn,
+        240,
+        scrollable: vScroll,
+      );
+      await tester.drag(vScroll, const Offset(0, -160));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('#1:'), findsOneWidget);
+      expect(find.textContaining('(2 vnt.)'), findsWidgets);
+
+      // 3. Export all variable bars into Pjovimo žiniaraštis
+      await tester.tap(exportBarsBtn);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Pjovimo žiniaraštis'), findsOneWidget);
+      expect(find.text('Atkarpos (19)'), findsOneWidget);
+      await tester.tap(find.text('Pjovimo schema'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('(S-arka)'), findsWidgets);
     },
   );
 
