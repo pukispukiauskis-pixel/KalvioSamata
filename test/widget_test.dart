@@ -2498,7 +2498,7 @@ void main() {
       expect(find.text('1,500 m (Rėmo šonas)'), findsWidgets);
 
       await tester.scrollUntilVisible(
-        find.text('2,465 m (Skersinė juosta)'),
+        find.text('2,465 m (Skersinė juosta)').first,
         180,
         scrollable: find.byType(Scrollable).last,
       );
@@ -2510,7 +2510,7 @@ void main() {
 
       expect(find.text('2,465 m (Skersinė juosta)'), findsWidgets);
       await tester.scrollUntilVisible(
-        find.text('2,565 m (Rėmo apačia)'),
+        find.text('2,565 m (Rėmo apačia)').first,
         -180,
         scrollable: find.byType(Scrollable).last,
       );
