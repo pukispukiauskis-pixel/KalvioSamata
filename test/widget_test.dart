@@ -2757,7 +2757,11 @@ void main() {
         find.text('Suvirinimo sąnaudos (diskai, viela, dujos)'),
         findsOneWidget,
       );
-      expect(find.textContaining('5,50 €'), findsOneWidget);
+      expect(
+        find.text('5,50 € · PDF faile įskaičiuojama į gamybą'),
+        findsOneWidget,
+      );
+      expect(find.text('115,50 €'), findsOneWidget);
     },
   );
 
