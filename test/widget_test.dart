@@ -3093,6 +3093,11 @@ void main() {
       expect(find.text('6075 mm (6,075 m)'), findsOneWidget);
       expect(find.text('1575 mm'), findsOneWidget);
       expect(find.text('1275 mm'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Pridėti detales į Pjovimo žiniaraštį'),
+        160,
+        scrollable: find.byType(Scrollable).last,
+      );
       expect(
         find.text('Pridėti detales į Pjovimo žiniaraštį'),
         findsOneWidget,
