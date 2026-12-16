@@ -3093,10 +3093,13 @@ void main() {
       expect(find.text('6075 mm (6,075 m)'), findsOneWidget);
       expect(find.text('1575 mm'), findsOneWidget);
       expect(find.text('1275 mm'), findsOneWidget);
+      final verticalListScroll = find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      );
       await tester.scrollUntilVisible(
         find.text('Pridėti detales į Pjovimo žiniaraštį'),
         160,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: verticalListScroll,
       );
       expect(
         find.text('Pridėti detales į Pjovimo žiniaraštį'),
@@ -3129,9 +3132,9 @@ void main() {
       await tester.scrollUntilVisible(
         addRingBtn,
         160,
-        scrollable: find.byType(Scrollable).last,
+        scrollable: verticalListScroll,
       );
-      await tester.drag(find.byType(Scrollable).last, const Offset(0, -120));
+      await tester.drag(verticalListScroll, const Offset(0, -120));
       await tester.pumpAndSettle();
       await tester.tap(addRingBtn);
       await tester.pumpAndSettle();
