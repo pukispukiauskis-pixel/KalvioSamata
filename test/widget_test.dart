@@ -3240,12 +3240,7 @@ void main() {
       final editorScroll = find.byWidgetPredicate(
         (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
       );
-      await tester.scrollUntilVisible(
-        kitBtn,
-        180,
-        scrollable: editorScroll,
-      );
-      await tester.drag(editorScroll, const Offset(0, -100));
+      await tester.drag(editorScroll, const Offset(0, -260));
       await tester.pumpAndSettle();
 
       await tester.tap(kitBtn);
