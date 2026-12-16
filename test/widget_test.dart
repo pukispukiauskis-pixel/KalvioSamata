@@ -2719,7 +2719,7 @@ void main() {
         180,
         scrollable: archTabScroll,
       );
-      await tester.drag(archTabScroll, const Offset(0, -140));
+      await tester.ensureVisible(addArchBtn);
       await tester.pumpAndSettle();
       await tester.tap(addArchBtn);
       await tester.pumpAndSettle();
