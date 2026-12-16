@@ -2081,10 +2081,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('1:1 Blueprint brėžinys'), findsOneWidget);
+      expect(find.text('1:1 2D CAD brėžinys'), findsOneWidget);
       expect(find.textContaining('4000 mm × 1500 mm'), findsOneWidget);
       expect(find.text('Liniuotė'), findsOneWidget);
       expect(find.text('Taškai įjungti'), findsOneWidget);
+      expect(find.text('Perkelti į Dizaino skyrių'), findsOneWidget);
       expect(find.text('Išsaugoti brėžinį PDF pasiūlymui'), findsOneWidget);
 
       // Toggle hotspots off & on
@@ -2113,7 +2114,7 @@ void main() {
   );
 
   test(
-    'LocalBlueprintProcessor crops accurately and highlights iron contours in white on #0D2B4E blueprint blue',
+    'LocalBlueprintProcessor crops accurately and draws crisp black 2D CAD lines on pure #FFFFFF white background',
     () {
       // Synthetic photo: bright background with bold dark iron gate frame & vertical bar
       final photo = img.Image(width: 200, height: 100);
@@ -2141,15 +2142,17 @@ void main() {
       expect(bpBytes[1], 0xD8);
 
       final decodedBp = img.decodeImage(bpBytes)!;
-      // Plain background pixel (far left) must be deep blueprint blue (~13, 43, 78)
+      // Plain background pixel (far left) must be pure white (#FFFFFF)
       final bgPixel = decodedBp.getPixel(12, 40);
-      expect(bgPixel.b.toInt(), greaterThan(bgPixel.r.toInt() + 40));
-      expect(bgPixel.r.toInt(), lessThan(40));
+      expect(bgPixel.r.toInt(), greaterThan(235));
+      expect(bgPixel.g.toInt(), greaterThan(235));
+      expect(bgPixel.b.toInt(), greaterThan(235));
 
-      // Edge pixel on the iron bar boundary must be bright white/cyan contour!
+      // Edge pixel on the iron bar boundary must be crisp dark black CAD line!
       final edgePixel = decodedBp.getPixel(buffer.width ~/ 2 - 4, 40);
-      expect(edgePixel.b.toInt(), greaterThan(160));
-      expect(edgePixel.g.toInt(), greaterThan(140));
+      expect(edgePixel.r.toInt(), lessThan(110));
+      expect(edgePixel.g.toInt(), lessThan(110));
+      expect(edgePixel.b.toInt(), lessThan(110));
     },
   );
 
@@ -2208,10 +2211,11 @@ void main() {
       await tester.tap(find.text('Kurti Blueprint (0 €)'));
       await tester.pumpAndSettle();
 
-      expect(find.text('1:1 Blueprint brėžinys'), findsOneWidget);
+      expect(find.text('1:1 2D CAD brėžinys'), findsOneWidget);
       expect(find.text('Kontūrų ryškumas'), findsOneWidget);
       expect(find.text('55%'), findsOneWidget);
       expect(find.text('Liniuotė'), findsOneWidget);
+      expect(find.text('Perkelti į Dizaino skyrių'), findsOneWidget);
       expect(find.text('Išsaugoti brėžinį PDF pasiūlymui'), findsOneWidget);
     },
   );
@@ -3256,6 +3260,120 @@ void main() {
       expect(find.text('Reguliuojami vyriai'), findsOneWidget);
       expect(find.text('Spyna su rankena ir cilindru'), findsOneWidget);
       expect(find.text('Atsakomoji spynos dalis'), findsOneWidget);
+    },
+  );
+
+  test(
+    'Strict 1:1 B&W 2D CAD prompt enforces black-on-white tracing and PDF builds cleanly without split-frame errors',
+    () async {
+      final prompt = Blueprint1To1Service.buildCadBlueprintPrompt(
+        widthMeters: 4.0,
+        heightMeters: 1.5,
+      );
+      expect(prompt, contains('#000000'));
+      expect(prompt, contains('#FFFFFF'));
+      expect(prompt, contains('1:1'));
+      expect(prompt, contains('lower gate panel'));
+      expect(prompt, contains('S-scroll'));
+      expect(prompt, contains('C-scroll'));
+      expect(prompt, contains('spearhead'));
+      expect(prompt, contains('4000 mm'));
+      expect(prompt, contains('1500 mm'));
+
+      // Verify PDF proposal with BOTH visualization JPEG and full-width horizontal B&W 2D CAD PNG
+      final visImg = img.Image(width: 400, height: 260);
+      img.fill(visImg, color: img.ColorRgb8(200, 210, 220));
+      final visBytes = Uint8List.fromList(img.encodeJpg(visImg, quality: 80));
+
+      final cadImg = img.Image(width: 600, height: 240);
+      img.fill(cadImg, color: img.ColorRgb8(255, 255, 255));
+      for (int x = 20; x < 580; x++) {
+        cadImg.setPixelRgb(x, 40, 10, 10, 10);
+        cadImg.setPixelRgb(x, 200, 10, 10, 10);
+      }
+      final cadBytes = Uint8List.fromList(img.encodePng(cadImg));
+
+      final now = DateTime(2026, 12, 16);
+      final estimate = Estimate(
+        id: 'est_cad_pdf',
+        title: 'Dvivėriai vartai 4.0 x 1.5 m',
+        createdAt: now,
+        updatedAt: now,
+        metals: const [
+          EstimateMetalLine(
+            id: 'l1',
+            metalId: 'pipe_60x40x2',
+            metalName: '60x40x2 vamzdis',
+            metalUnit: MetalUnit.meter,
+            weightPerUnit: 2.93,
+            pricePerUnit: 3.81,
+            unit: QuantityUnit.meters,
+            quantity: 14.0,
+          ),
+        ],
+        laborCost: 650.0,
+      );
+
+      final pdfBytes = await PdfProposalService.generateProposalPdf(
+        estimate: estimate,
+        settings: const AiSettings(
+          businessName: 'Kalvystės dirbtuvės',
+          businessPhone: '+370 600 12345',
+        ),
+        options: PdfProposalOptions(
+          clientName: 'Jonas Jonaitis',
+          includeVat: false,
+          detailLevel: PdfDetailLevel.summaryOnly,
+          includeAiPhoto: true,
+          includeBlueprint: true,
+          includePricing: true,
+          aiPhotoBytes: visBytes,
+          blueprintBytes: cadBytes,
+          issueDate: now,
+        ),
+      );
+
+      expect(pdfBytes.length, greaterThan(4000));
+      expect(String.fromCharCodes(pdfBytes.take(4)), '%PDF');
+    },
+  );
+
+  testWidgets(
+    'Design2DHandoff transfers 1:1 B&W 2D CAD drawing directly into Dizainas tab',
+    (WidgetTester tester) async {
+      final cadImg = img.Image(width: 200, height: 90);
+      img.fill(cadImg, color: img.ColorRgb8(255, 255, 255));
+      final cadBytes = Uint8List.fromList(img.encodePng(cadImg));
+
+      await tester.pumpWidget(
+        const KalvioSamataApp(enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      Design2DHandoff.sendToDizainas(
+        Design2DTransferPayload(
+          config: const DesignConfig(
+            template: DesignTemplate.doubleGate,
+            widthMeters: 4.0,
+            heightMeters: 1.5,
+          ),
+          ornaments: const [],
+          tracingImageBytes: cadBytes,
+          viewMode: DesignCanvasViewMode.blueprint,
+          sourceLabel: 'Dvivėriai vartai',
+          isCadBlueprint: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('2D CAD brėžinys · Dvivėriai vartai'), findsOneWidget);
+      expect(find.textContaining('4000 × 1500 mm'), findsOneWidget);
+      expect(find.text('2D redaktorius'), findsOneWidget);
+
+      // Toggle back to 2D editor and verify quick return chip
+      await tester.tap(find.text('2D redaktorius'));
+      await tester.pumpAndSettle();
+      expect(find.text('2D CAD brėžinys'), findsOneWidget);
     },
   );
 

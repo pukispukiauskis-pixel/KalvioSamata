@@ -6,6 +6,7 @@ import 'screens/dizainas_screen.dart';
 import 'screens/metalai_screen.dart';
 import 'screens/samata_screen.dart';
 import 'services/app_update_service.dart';
+import 'services/design_2d_handoff.dart';
 import 'services/di_foto_handoff.dart';
 import 'services/hardware_kits_store.dart';
 import 'services/metals_store.dart';
@@ -53,6 +54,7 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   static const int _diFotoTabIndex = 2;
+  static const int _dizainasTabIndex = 4;
 
   int _selectedIndex = 0;
 
@@ -68,6 +70,7 @@ class _HomeShellState extends State<HomeShell> {
   void initState() {
     super.initState();
     DiFotoHandoff.onRequestSwitchToDiFoto = _switchToDiFoto;
+    Design2DHandoff.onRequestSwitchToDizainas = _switchToDizainas;
     _initVersionAndUpdates();
   }
 
@@ -75,6 +78,9 @@ class _HomeShellState extends State<HomeShell> {
   void dispose() {
     if (DiFotoHandoff.onRequestSwitchToDiFoto == _switchToDiFoto) {
       DiFotoHandoff.onRequestSwitchToDiFoto = null;
+    }
+    if (Design2DHandoff.onRequestSwitchToDizainas == _switchToDizainas) {
+      Design2DHandoff.onRequestSwitchToDizainas = null;
     }
     super.dispose();
   }
@@ -85,6 +91,15 @@ class _HomeShellState extends State<HomeShell> {
     }
     setState(() {
       _selectedIndex = _diFotoTabIndex;
+    });
+  }
+
+  void _switchToDizainas() {
+    if (!mounted) {
+      return;
+    }
+    setState(() {
+      _selectedIndex = _dizainasTabIndex;
     });
   }
 

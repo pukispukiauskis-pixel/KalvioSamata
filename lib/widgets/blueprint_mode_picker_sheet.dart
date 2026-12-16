@@ -43,7 +43,7 @@ Future<BlueprintCreationMode?> showBlueprintModePickerSheet(
             ),
             const SizedBox(height: 14),
             const Text(
-              'Pasirinkite 1:1 Blueprint būdą',
+              'Pasirinkite 1:1 2D CAD brėžinio būdą',
               style: TextStyle(
                 fontSize: 18,
                 fontWeight: FontWeight.w800,
@@ -56,7 +56,7 @@ Future<BlueprintCreationMode?> showBlueprintModePickerSheet(
               iconColor: AppColors.accent,
               title: 'DI Blueprint (Gemini Nano Banana)',
               subtitle:
-                  'Ištrina foną, ištiesina perspektyvą ir sukuria švarų CAD brėžinį (reikalingas mokamas Google AI planas)',
+                  '1:1 atkartotas juodai baltas 2D CAD brėžinys baltame fone (ištrina foną ir ištiesina perspektyvą; reikalingas mokamas Google AI planas)',
               onTap: () => Navigator.of(context)
                   .pop(BlueprintCreationMode.aiNanoBanana),
             ),
@@ -67,7 +67,7 @@ Future<BlueprintCreationMode?> showBlueprintModePickerSheet(
               badge: '0 € · Offline',
               title: 'Nemokamas vietinis Blueprint (0 €)',
               subtitle:
-                  'Veikia akimirksniu telefone be DI limitų ir be interneto',
+                  '100 % tikslūs juodi kontūrai baltame fone — veikia akimirksniu telefone be DI limitų ir be interneto',
               highlighted: true,
               onTap: () => Navigator.of(context)
                   .pop(BlueprintCreationMode.localOffline),

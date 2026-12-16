@@ -65,6 +65,12 @@ class _DizainasScreenState extends State<DizainasScreen> {
   bool _showTracingImage = true;
   double _tracingOpacity = 0.42;
 
+  // Imported 1:1 B&W 2D CAD technical drawing transferred from DI Foto / DI Dizaineris
+  Uint8List? _importedCadBytes;
+  Uint8List? _importedCadPhotoBytes;
+  String? _importedCadTitle;
+  bool _showImportedCadView = false;
+
   String? _selectedMetalId;
   String? _selectedOrnamentId;
   SelectedTemplatePart? _selectedTemplatePart;
@@ -97,14 +103,80 @@ class _DizainasScreenState extends State<DizainasScreen> {
   void initState() {
     super.initState();
     _metalsStore.ensureLoaded();
+    Design2DHandoff.pendingPayload.addListener(_onDesignHandoff);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _onDesignHandoff();
+      }
+    });
   }
 
   @override
   void dispose() {
+    Design2DHandoff.pendingPayload.removeListener(_onDesignHandoff);
     _tracingImage?.dispose();
     _longPressTimer?.cancel();
     _transformationController.dispose();
     super.dispose();
+  }
+
+  void _onDesignHandoff() {
+    final payload = Design2DHandoff.consume();
+    if (payload == null || !mounted) {
+      return;
+    }
+
+    if (payload.isCadBlueprint) {
+      setState(() {
+        _config = payload.config;
+        _importedCadBytes = payload.tracingImageBytes;
+        _importedCadPhotoBytes = payload.originalPhotoBytes;
+        _importedCadTitle = (payload.sourceLabel ?? '').trim().isNotEmpty
+            ? payload.sourceLabel!.trim()
+            : payload.config.template.label;
+        _showImportedCadView = true;
+        _clearSelection();
+      });
+      _resetView();
+      unawaited(ProjectMediaService.recordBlueprint(payload.tracingImageBytes));
+      if (payload.originalPhotoBytes != null) {
+        unawaited(
+          ProjectMediaService.recordAiDesign(payload.originalPhotoBytes!),
+        );
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            '2D CAD techninis brėžinys perkeltas į Dizaino skyrių ir paruoštas PDF pasiūlymui.',
+          ),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+
+    setState(() {
+      _config = payload.config;
+      _ornaments
+        ..clear()
+        ..addAll(payload.ornaments);
+      _viewMode = payload.viewMode;
+      _tracingOpacity = payload.tracingOpacity;
+      _showImportedCadView = false;
+      _clearSelection();
+    });
+    _resetView();
+    unawaited(_decodeAndSetTracingImage(payload.tracingImageBytes));
+  }
+
+  void _clearImportedCad() {
+    setState(() {
+      _importedCadBytes = null;
+      _importedCadPhotoBytes = null;
+      _importedCadTitle = null;
+      _showImportedCadView = false;
+    });
+    _resetView();
   }
 
   Future<void> _decodeAndSetTracingImage(Uint8List bytes) async {
@@ -200,6 +272,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
   void _selectTemplate(DesignTemplate template) {
     setState(() {
       _config = _config.selectTemplate(template);
+      _showImportedCadView = false;
       _selectedTemplatePart = null;
       _selectedBarIndex = null;
       _activeTopControlPointId = null;
@@ -669,27 +742,32 @@ class _DizainasScreenState extends State<DizainasScreen> {
       return;
     }
 
-    // Capture crisp 2D Blueprint PNG (and tracing JPEG if present) asynchronously
-    // so navigating to SamataEditorScreen is instant with zero frame jank.
+    // Capture crisp 2D Blueprint PNG (preserving imported 1:1 B&W 2D CAD if active)
+    // asynchronously so navigating to SamataEditorScreen is instant with zero frame jank.
     final configSnapshot = _config;
     final placedSnapshot = List<PlacedMetal>.from(_placedMetals);
     final ornamentsSnapshot = List<PlacedOrnament>.from(_ornaments);
     final tracingSnapshot = _tracingImageBytes;
+    final importedCadSnapshot = _showImportedCadView ? _importedCadBytes : null;
+    final importedPhotoSnapshot =
+        _showImportedCadView ? _importedCadPhotoBytes : null;
     unawaited(() async {
       String? blueprintPath;
-      final blueprintBytes = await ProjectMediaService.renderBlueprintPng(
-        config: configSnapshot,
-        summary: summary,
-        placedMetals: placedSnapshot,
-        ornaments: ornamentsSnapshot,
-      );
+      final blueprintBytes = importedCadSnapshot ??
+          await ProjectMediaService.renderBlueprintPng(
+            config: configSnapshot,
+            summary: summary,
+            placedMetals: placedSnapshot,
+            ornaments: ornamentsSnapshot,
+          );
       if (blueprintBytes != null) {
         blueprintPath = await ProjectMediaService.recordBlueprint(blueprintBytes);
       }
 
       String? aiVisPath = initialEstimate.aiVisualizationPath;
-      if (tracingSnapshot != null) {
-        aiVisPath = await ProjectMediaService.recordAiDesign(tracingSnapshot);
+      final photoToRecord = importedPhotoSnapshot ?? tracingSnapshot;
+      if (photoToRecord != null) {
+        aiVisPath = await ProjectMediaService.recordAiDesign(photoToRecord);
       }
 
       if (blueprintPath != null || aiVisPath != null) {
@@ -1811,84 +1889,211 @@ class _DizainasScreenState extends State<DizainasScreen> {
             const SizedBox(height: 5),
 
             // 2. Įrankių juosta: Dirbtuvė/Blueprint, + Metalas, + Ornamentai, + Juosta po arka, + Kalkė, Ištiesinti, Drobė
-            SizedBox(
-              height: 36,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                children: [
-                  _ViewModeTogglePill(
-                    viewMode: _viewMode,
-                    onChanged: (nextMode) {
-                      setState(() {
-                        _viewMode = nextMode;
-                      });
-                    },
-                  ),
-                  const SizedBox(width: 6),
-                  _CanvasToolButton(
-                    icon: Icons.straighten_rounded,
-                    label: '+ Metalas',
-                    primary: true,
-                    onTap: _openAddMetalSheet,
-                  ),
-                  const SizedBox(width: 6),
-                  _CanvasToolButton(
-                    icon: Icons.auto_awesome_rounded,
-                    label: '+ Ornamentai',
-                    primary: true,
-                    onTap: _openOrnamentCatalog,
-                  ),
-                  if (!isBlank) ...[
+            if (!_showImportedCadView)
+              SizedBox(
+                height: 36,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  children: [
+                    if (_importedCadBytes != null) ...[
+                      _CanvasToolButton(
+                        icon: Icons.architecture_rounded,
+                        label: '2D CAD brėžinys',
+                        primary: true,
+                        onTap: () {
+                          setState(() {
+                            _showImportedCadView = true;
+                          });
+                          _resetView();
+                        },
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    _ViewModeTogglePill(
+                      viewMode: _viewMode,
+                      onChanged: (nextMode) {
+                        setState(() {
+                          _viewMode = nextMode;
+                        });
+                      },
+                    ),
                     const SizedBox(width: 6),
                     _CanvasToolButton(
-                      icon: _config.hasUnderArchStrip
-                          ? Icons.check_circle_outline_rounded
-                          : Icons.waves_rounded,
-                      label: '+ Juosta po arka',
-                      primary: false,
-                      highlighted: _config.hasUnderArchStrip,
-                      onTap: _addOrSelectUnderArchStrip,
+                      icon: Icons.straighten_rounded,
+                      label: '+ Metalas',
+                      primary: true,
+                      onTap: _openAddMetalSheet,
                     ),
-                  ],
-                  const SizedBox(width: 6),
-                  _CanvasToolButton(
-                    icon: Icons.layers_outlined,
-                    label: '+ Kalkė iš galerijos',
-                    primary: false,
-                    highlighted: _tracingImage != null,
-                    onTap: _pickTracingImageFromGallery,
-                  ),
-                  if (!isBlank) ...[
-                    if (_config.isTopCurved) ...[
+                    const SizedBox(width: 6),
+                    _CanvasToolButton(
+                      icon: Icons.auto_awesome_rounded,
+                      label: '+ Ornamentai',
+                      primary: true,
+                      onTap: _openOrnamentCatalog,
+                    ),
+                    if (!isBlank) ...[
                       const SizedBox(width: 6),
                       _CanvasToolButton(
-                        icon: Icons.horizontal_rule_rounded,
-                        label: 'Ištiesinti',
+                        icon: _config.hasUnderArchStrip
+                            ? Icons.check_circle_outline_rounded
+                            : Icons.waves_rounded,
+                        label: '+ Juosta po arka',
                         primary: false,
-                        onTap: _straightenTopRail,
+                        highlighted: _config.hasUnderArchStrip,
+                        onTap: _addOrSelectUnderArchStrip,
                       ),
                     ],
                     const SizedBox(width: 6),
                     _CanvasToolButton(
-                      icon: _controlsExpanded
-                          ? Icons.fullscreen_rounded
-                          : Icons.tune_rounded,
-                      label: _controlsExpanded ? 'Drobė' : 'Valdikliai',
+                      icon: Icons.layers_outlined,
+                      label: '+ Kalkė iš galerijos',
                       primary: false,
-                      onTap: () {
-                        setState(() {
-                          _controlsExpanded = !_controlsExpanded;
-                        });
-                      },
+                      highlighted: _tracingImage != null,
+                      onTap: _pickTracingImageFromGallery,
                     ),
+                    if (!isBlank) ...[
+                      if (_config.isTopCurved) ...[
+                        const SizedBox(width: 6),
+                        _CanvasToolButton(
+                          icon: Icons.horizontal_rule_rounded,
+                          label: 'Ištiesinti',
+                          primary: false,
+                          onTap: _straightenTopRail,
+                        ),
+                      ],
+                      const SizedBox(width: 6),
+                      _CanvasToolButton(
+                        icon: _controlsExpanded
+                            ? Icons.fullscreen_rounded
+                            : Icons.tune_rounded,
+                        label: _controlsExpanded ? 'Drobė' : 'Valdikliai',
+                        primary: false,
+                        onTap: () {
+                          setState(() {
+                            _controlsExpanded = !_controlsExpanded;
+                          });
+                        },
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
+
+            // 2a. Importuoto 1:1 2D CAD techninio brėžinio peržiūra (iš DI Foto / DI Dizainerio)
+            if (_showImportedCadView && _importedCadBytes != null) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.accent, width: 1.2),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.architecture_rounded,
+                        size: 18,
+                        color: AppColors.accent,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '2D CAD brėžinys · ${_importedCadTitle ?? _config.template.label}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              '${(_config.widthMeters * 1000).round()} × ${(_config.heightMeters * 1000).round()} mm · Paruošta PDF pasiūlymui',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      _CanvasToolButton(
+                        icon: Icons.edit_outlined,
+                        label: '2D redaktorius',
+                        primary: false,
+                        onTap: () {
+                          setState(() {
+                            _showImportedCadView = false;
+                          });
+                        },
+                      ),
+                      const SizedBox(width: 4),
+                      IconButton(
+                        onPressed: _clearImportedCad,
+                        tooltip: 'Pašalinti 2D CAD',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        icon: const Icon(
+                          Icons.close_rounded,
+                          size: 18,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(18),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFFFFF),
+                        border: Border.all(
+                          color: const Color(0xFF94A3B8),
+                          width: 1.3,
+                        ),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: InteractiveViewer(
+                        transformationController: _transformationController,
+                        minScale: 0.8,
+                        maxScale: 5.0,
+                        child: Center(
+                          child: Image.memory(
+                            _importedCadBytes!,
+                            width: double.infinity,
+                            fit: BoxFit.contain,
+                            filterQuality: FilterQuality.medium,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+            ],
 
             // 2b. Kalkės (fono nuotraukos) valdymo juostelė
-            if (_tracingImage != null) ...[
+            if (!_showImportedCadView && _tracingImage != null) ...[
               const SizedBox(height: 5),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -1999,8 +2204,9 @@ class _DizainasScreenState extends State<DizainasScreen> {
             const SizedBox(height: 6),
 
             // 3. Interaktyvi 2D drobė (Canvas)
-            Expanded(
-              flex: (_controlsExpanded && !isBlank) ? 12 : 22,
+            if (!_showImportedCadView)
+              Expanded(
+                flex: (_controlsExpanded && !isBlank) ? 12 : 22,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14),
                 child: ClipRRect(
@@ -2101,7 +2307,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
             ),
 
             // 4. Pasirinkto metalo, šablono elemento arba ornamento informacijos kortelė
-            if (selectionCard != null) ...[
+            if (!_showImportedCadView && selectionCard != null) ...[
               const SizedBox(height: 8),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -2109,8 +2315,8 @@ class _DizainasScreenState extends State<DizainasScreen> {
               ),
             ],
 
-            // 5. Šablono matmenų valdikliai (nerodomi Tuščiame lape)
-            if (_controlsExpanded && !isBlank) ...[
+            // 5. Šablono matmenų valdikliai (nerodomi Tuščiame lape ir importuoto CAD vaizde)
+            if (!_showImportedCadView && _controlsExpanded && !isBlank) ...[
               const SizedBox(height: 8),
               Flexible(
                 flex: 10,

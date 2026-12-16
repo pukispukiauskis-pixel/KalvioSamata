@@ -131,20 +131,20 @@ class Blueprint1To1Service {
     return math.sqrt(dxMm * dxMm + dyMm * dyMm).round();
   }
 
-  /// Strict English CAD blueprint transformation prompt for Gemini Nano Banana.
+  /// Strict English 1:1 B&W 2D CAD technical drawing prompt for Gemini Nano Banana.
   static String buildCadBlueprintPrompt({
     required double widthMeters,
     required double heightMeters,
   }) {
     final wMm = (widthMeters * 1000).round();
     final hMm = (heightMeters * 1000).round();
-    return 'Transform the wrought iron gate, fence, or railing shown in the attached image into a strictly flat 2D orthographic front-elevation CAD engineering blueprint. '
-        'MANDATORY RULES: '
-        '1. COMPLETELY REMOVE all background elements: remove all pillars, brick/concrete posts, trees, plants, grass, pavement, driveway, house, sky, people, and shadows. '
-        '2. RECTIFY perspective into a strictly flat, dead-straight 2D orthographic front view with perfectly horizontal bottom line and perfectly vertical side edges, filling the frame cleanly with uniform proportions ($wMm mm wide by $hMm mm high). '
-        '3. Reproduce the exact metalwork geometry 1:1 as crisp, sharp, high-contrast PURE WHITE technical CAD lines (#FFFFFF) on a solid deep architectural blueprint blue background (#0D2B4E). '
-        '4. Preserve every exact structural bar, frame profile, arch curve, horizontal strip, forged scroll, rosette, spearhead, and lock box accurately 1:1. '
-        '5. DO NOT draw any text, numbers, dimension arrows, labels, titles, grid clutter, or watermarks anywhere on the image.';
+    return 'Trace the exact wrought iron gate, fence, or railing shown in the attached photograph 1:1 into a clean, professional black-and-white 2D CAD technical engineering drawing. '
+        'MANDATORY STRICT 1:1 TRACE RULES: '
+        '1. STRICT 1:1 FIDELITY — DO NOT REDESIGN, SIMPLIFY, OMIT, OR ALTER ANY PART OF THE IRONWORK. You MUST trace the original photograph 1:1 with exact fidelity: preserve the exact original lower gate panel pattern and infill, every single S-scroll, C-scroll, ring, rosette, the exact count and spacing of vertical bars, every top spearhead, every horizontal rail/strip, the lock box, and the exact arch/top curvature. '
+        '2. REMOVE ONLY THE BACKGROUND: completely erase the surrounding fence, trees, shrubs, grass, pavement, driveway, brick/concrete pillars, house, sky, and cast shadows so ONLY the metalwork structure remains. '
+        '3. RECTIFY PERSPECTIVE into a strictly flat, dead-straight 2D orthographic front elevation with a perfectly horizontal bottom edge and perfectly vertical side edges, filling the full horizontal width edge-to-edge with no empty margins ($wMm mm wide by $hMm mm high). '
+        '4. STYLE: pure crisp jet-black technical CAD vector-like lines (#000000) on a solid pure white background (#FFFFFF). No gray shading, no photographic textures, no gradients, no blue blueprint background. '
+        '5. DO NOT draw any text, numbers, dimension arrows, labels, titles, grid lines, or watermarks anywhere on the image.';
   }
 
   static String buildHotspotsPrompt({

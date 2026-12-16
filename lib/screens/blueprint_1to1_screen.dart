@@ -6,13 +6,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 
 import '../models/cutting_plan.dart';
+import '../models/design_config.dart';
 import '../models/estimate.dart';
 import '../models/metal_item.dart';
 import '../services/blueprint_1to1_service.dart';
+import '../services/cutting_optimizer.dart';
+import '../services/design_2d_handoff.dart';
 import '../services/estimate_storage.dart';
 import '../services/local_blueprint_processor.dart';
 import '../services/metals_store.dart';
 import '../services/project_media_service.dart';
+import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_version_badge.dart';
@@ -51,6 +55,7 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
   bool _rulerMode = false;
   bool _capturingForPdf = false;
   bool _isSavingPdfBlueprint = false;
+  bool _isTransferringToDesign = false;
 
   late Uint8List _currentBlueprintBytes;
   late List<BlueprintHotspot> _hotspots;
@@ -110,13 +115,17 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
     super.dispose();
   }
 
-  Rect _computeBlueprintRect(Size canvasSize) {
-    const double padLeft = 52.0;
-    const double padRight = 24.0;
-    const double padTop = 28.0;
-    const double padBottom = 64.0;
+  ({
+    Size sheetSize,
+    Offset sheetOffset,
+    Rect bpRect,
+  }) _computeSheetLayout(Size canvasSize) {
+    const double padLeft = 46.0;
+    const double padRight = 14.0;
+    const double padTop = 34.0;
+    const double padBottom = 56.0;
 
-    final availW = math.max(60.0, canvasSize.width - padLeft - padRight);
+    final availW = math.max(80.0, canvasSize.width - padLeft - padRight);
     final availH = math.max(60.0, canvasSize.height - padTop - padBottom);
     final aspect =
         widget.result.widthMeters / math.max(0.1, widget.result.heightMeters);
@@ -128,9 +137,59 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
       drawW = drawH * aspect;
     }
 
-    final left = padLeft + (availW - drawW) / 2.0;
-    final top = padTop + (availH - drawH) / 2.0;
-    return Rect.fromLTWH(left, top, drawW, drawH);
+    final sheetW = drawW + padLeft + padRight;
+    final sheetH = drawH + padTop + padBottom;
+    final sheetOffset = Offset(
+      (canvasSize.width - sheetW) / 2.0,
+      (canvasSize.height - sheetH) / 2.0,
+    );
+    final bpRect = Rect.fromLTWH(padLeft, padTop, drawW, drawH);
+    return (
+      sheetSize: Size(sheetW, sheetH),
+      sheetOffset: sheetOffset,
+      bpRect: bpRect,
+    );
+  }
+
+  ({
+    GateCuttingType gateType,
+    int leafWidthMm,
+    int hingeGapMm,
+    int centerGapMm,
+  }) _computeGateMetrics() {
+    final settings = SettingsService.settingsNotifier.value;
+    final gateType = GateCuttingType.inferFromTitle(widget.result.title);
+    final hingeGapMm = settings.defaultHingeGapMm;
+    final centerGapMm = settings.defaultCenterGapMm;
+    final leafWidthMm = CuttingOptimizer.computeLeafOuterWidthMm(
+      openingWidthMm: widget.result.widthMm.toDouble(),
+      gateType: gateType,
+      hingeGapMm: hingeGapMm,
+      centerGapMm: centerGapMm,
+    ).round();
+    return (
+      gateType: gateType,
+      leafWidthMm: leafWidthMm,
+      hingeGapMm: hingeGapMm.round(),
+      centerGapMm: centerGapMm.round(),
+    );
+  }
+
+  DesignTemplate _inferDesignTemplate(String title) {
+    final lower = title.toLowerCase();
+    if (lower.contains('stumdom') || lower.contains('gembin')) {
+      return DesignTemplate.slidingGate;
+    }
+    if (lower.contains('vartel')) {
+      return DesignTemplate.wicketGate;
+    }
+    if (lower.contains('tvor')) {
+      return DesignTemplate.fenceSegment;
+    }
+    if (lower.contains('balkon') || lower.contains('turėkl')) {
+      return DesignTemplate.balconyRailing;
+    }
+    return DesignTemplate.doubleGate;
   }
 
   Offset _viewportToScene(Offset localPos) {
@@ -138,18 +197,19 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
     return MatrixUtils.transformPoint(inv, localPos);
   }
 
-  Offset _sceneToNormalized(Offset scenePt, Rect bpRect) {
-    final u = ((scenePt.dx - bpRect.left) / bpRect.width).clamp(0.0, 1.0);
-    final v = ((scenePt.dy - bpRect.top) / bpRect.height).clamp(0.0, 1.0);
+  Offset _sceneToNormalized(Offset localSheetPt, Rect bpRect) {
+    final u = ((localSheetPt.dx - bpRect.left) / bpRect.width).clamp(0.0, 1.0);
+    final v = ((localSheetPt.dy - bpRect.top) / bpRect.height).clamp(0.0, 1.0);
     return Offset(u, v);
   }
 
   void _handlePointerDown(PointerDownEvent event, Size canvasSize) {
-    final bpRect = _computeBlueprintRect(canvasSize);
-    final scenePt = _viewportToScene(event.localPosition);
+    final layout = _computeSheetLayout(canvasSize);
+    final bpRect = layout.bpRect;
+    final localSheetPt = _viewportToScene(event.localPosition) - layout.sheetOffset;
 
     if (_rulerMode) {
-      final norm = _sceneToNormalized(scenePt, bpRect);
+      final norm = _sceneToNormalized(localSheetPt, bpRect);
       setState(() {
         _selectedHotspot = null;
         _draftStartNorm = norm;
@@ -171,7 +231,7 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
           bpRect.left + hs.relX * bpRect.width,
           bpRect.top + hs.relY * bpRect.height,
         );
-        final d = (scenePt - px).distance;
+        final d = (localSheetPt - px).distance;
         if (d <= bestDist) {
           bestDist = d;
           hit = hs;
@@ -197,9 +257,10 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
     if (!_rulerMode || _draftStartNorm == null) {
       return;
     }
-    final bpRect = _computeBlueprintRect(canvasSize);
-    final scenePt = _viewportToScene(event.localPosition);
-    final endNorm = _sceneToNormalized(scenePt, bpRect);
+    final layout = _computeSheetLayout(canvasSize);
+    final bpRect = layout.bpRect;
+    final localSheetPt = _viewportToScene(event.localPosition) - layout.sheetOffset;
+    final endNorm = _sceneToNormalized(localSheetPt, bpRect);
     final distMm = Blueprint1To1Service.computeDistanceMm(
       x1: _draftStartNorm!.dx,
       y1: _draftStartNorm!.dy,
@@ -343,12 +404,8 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
     );
   }
 
-  Future<void> _saveBlueprintForPdf() async {
-    if (_isSavingPdfBlueprint) {
-      return;
-    }
+  Future<Uint8List> _captureCleanCadPng() async {
     setState(() {
-      _isSavingPdfBlueprint = true;
       _capturingForPdf = true;
       _selectedHotspot = null;
       _draftStartNorm = null;
@@ -357,7 +414,7 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
     });
 
     try {
-      // Wait for clean frame without hotspot dots
+      // Wait for clean horizontal B&W CAD frame without interactive hotspot dots
       await WidgetsBinding.instance.endOfFrame;
 
       final boundary = _repaintBoundaryKey.currentContext?.findRenderObject()
@@ -365,32 +422,52 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
       if (boundary == null) {
         throw StateError('Nepavyko nuskaityti brėžinio drobės.');
       }
-      final image = await boundary.toImage(pixelRatio: 2.4);
+      final image = await boundary.toImage(pixelRatio: 2.5);
       final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
       image.dispose();
       if (byteData == null) {
         throw StateError('Nepavyko konvertuoti brėžinio į PNG.');
       }
-
-      final pngBytes = byteData.buffer.asUint8List();
-      final savedPath = await ProjectMediaService.recordBlueprint(pngBytes);
-      final aiPath =
-          await ProjectMediaService.recordAiDesign(widget.result.originalPhotoBytes);
-
-      // Attach this 1:1 Blueprint directly to linked or latest Estimate so PDF Proposal picks it up automatically!
-      final estimates = await _estimateStorage.loadEstimates();
-      if (estimates.isNotEmpty) {
-        final target = estimates.firstWhere(
-          (e) => e.id == widget.result.linkedEstimateId,
-          orElse: () => estimates.first,
-        );
-        await _estimateStorage.upsertEstimate(
-          target.copyWith(
-            blueprintImagePath: savedPath ?? target.blueprintImagePath,
-            aiVisualizationPath: aiPath ?? target.aiVisualizationPath,
-          ),
-        );
+      return byteData.buffer.asUint8List();
+    } finally {
+      if (mounted) {
+        setState(() {
+          _capturingForPdf = false;
+        });
       }
+    }
+  }
+
+  Future<void> _recordCadAndAttachToEstimate(Uint8List pngBytes) async {
+    final savedPath = await ProjectMediaService.recordBlueprint(pngBytes);
+    final aiPath = await ProjectMediaService.recordAiDesign(
+      widget.result.originalPhotoBytes,
+    );
+
+    final estimates = await _estimateStorage.loadEstimates();
+    if (estimates.isNotEmpty) {
+      final target = estimates.firstWhere(
+        (e) => e.id == widget.result.linkedEstimateId,
+        orElse: () => estimates.first,
+      );
+      await _estimateStorage.upsertEstimate(
+        target.copyWith(
+          blueprintImagePath: savedPath ?? target.blueprintImagePath,
+          aiVisualizationPath: aiPath ?? target.aiVisualizationPath,
+        ),
+      );
+    }
+  }
+
+  Future<void> _saveBlueprintForPdf() async {
+    if (_isSavingPdfBlueprint || _isTransferringToDesign) {
+      return;
+    }
+    setState(() => _isSavingPdfBlueprint = true);
+
+    try {
+      final pngBytes = await _captureCleanCadPng();
+      await _recordCadAndAttachToEstimate(pngBytes);
 
       if (!mounted) {
         return;
@@ -398,7 +475,7 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-            '1:1 Blueprint brėžinys (su prisegtais matmenimis) išsaugotas PDF pasiūlymui klientui!',
+            '1:1 2D CAD brėžinys (su matmenimis) išsaugotas PDF pasiūlymui klientui!',
           ),
           behavior: SnackBarBehavior.floating,
         ),
@@ -415,10 +492,66 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
       );
     } finally {
       if (mounted) {
-        setState(() {
-          _capturingForPdf = false;
-          _isSavingPdfBlueprint = false;
-        });
+        setState(() => _isSavingPdfBlueprint = false);
+      }
+    }
+  }
+
+  Future<void> _transferToDesignTab() async {
+    if (_isTransferringToDesign || _isSavingPdfBlueprint) {
+      return;
+    }
+    setState(() => _isTransferringToDesign = true);
+
+    try {
+      final pngBytes = await _captureCleanCadPng();
+      await _recordCadAndAttachToEstimate(pngBytes);
+
+      final template = _inferDesignTemplate(widget.result.title);
+      final config = DesignConfig(
+        template: template,
+        widthMeters: widget.result.widthMeters.clamp(
+          DesignConfig.minWidthMeters,
+          DesignConfig.maxWidthMeters,
+        ),
+        heightMeters: widget.result.heightMeters.clamp(
+          DesignConfig.minHeightMeters,
+          DesignConfig.maxHeightMeters,
+        ),
+      );
+
+      Design2DHandoff.sendToDizainas(
+        Design2DTransferPayload(
+          config: config,
+          ornaments: const [],
+          tracingImageBytes: pngBytes,
+          viewMode: DesignCanvasViewMode.blueprint,
+          sourceLabel: widget.result.title,
+          isCadBlueprint: true,
+          originalPhotoBytes: widget.result.originalPhotoBytes,
+        ),
+      );
+
+      if (!mounted) {
+        return;
+      }
+      final nav = Navigator.of(context);
+      if (nav.canPop()) {
+        nav.popUntil((route) => route.isFirst);
+      }
+    } catch (error) {
+      if (!mounted) {
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Nepavyko perkelti į Dizaino skyrių: $error'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isTransferringToDesign = false);
       }
     }
   }
@@ -427,10 +560,11 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
   Widget build(BuildContext context) {
     final hasDraftMeasurement =
         _draftStartNorm != null && _draftEndNorm != null && (_draftDistanceMm ?? 0) >= 5;
+    final gateMetrics = _computeGateMetrics();
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('1:1 Blueprint brėžinys'),
+        title: const Text('1:1 2D CAD brėžinys'),
         actions: [
           IconButton(
             onPressed: () {
@@ -568,7 +702,7 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
               child: Text(
                 _rulerMode
                     ? 'Piršto liniuotė (1:1): perbraukite tarp bet kurių dviejų taškų matavimui milimetrais'
-                    : 'Mastelis 1:1 (${widget.result.widthMm} mm × ${widget.result.heightMm} mm) · Palieskite taškelį detalės matmenims',
+                    : '2D CAD 1:1 (${widget.result.widthMm} mm × ${widget.result.heightMm} mm · Varčia ${gateMetrics.leafWidthMm} mm) · Palieskite taškelį detalės matmenims',
                 style: const TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w600,
@@ -577,7 +711,7 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
               ),
             ),
 
-            // 2. Interaktyvus 1:1 Blueprint lapas
+            // 2. Interaktyvus horizontalus juodai baltas 1:1 2D CAD lapas
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -585,12 +719,12 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
                   borderRadius: BorderRadius.circular(18),
                   child: Container(
                     decoration: BoxDecoration(
-                      color: const Color(0xFF0D2B4E),
+                      color: const Color(0xFFFFFFFF),
                       border: Border.all(
                         color: _rulerMode
                             ? AppColors.accent
-                            : const Color(0xFF38BDF8),
-                        width: 1.3,
+                            : const Color(0xFF94A3B8),
+                        width: 1.4,
                       ),
                       borderRadius: BorderRadius.circular(18),
                     ),
@@ -600,7 +734,8 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
                           constraints.maxWidth,
                           constraints.maxHeight,
                         );
-                        final bpRect = _computeBlueprintRect(canvasSize);
+                        final layout = _computeSheetLayout(canvasSize);
+                        final bpRect = layout.bpRect;
 
                         return Listener(
                           behavior: HitTestBehavior.opaque,
@@ -614,52 +749,72 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
                             scaleEnabled: !_rulerMode,
                             minScale: 0.8,
                             maxScale: 5.0,
-                            child: RepaintBoundary(
-                              key: _repaintBoundaryKey,
-                              child: Stack(
-                                children: [
-                                  // Background grid + blueprint frame
-                                  Positioned.fill(
-                                    child: CustomPaint(
-                                      painter: _BlueprintSheetBackgroundPainter(),
+                            child: SizedBox(
+                              width: canvasSize.width,
+                              height: canvasSize.height,
+                              child: Center(
+                                child: RepaintBoundary(
+                                  key: _repaintBoundaryKey,
+                                  child: SizedBox(
+                                    width: layout.sheetSize.width,
+                                    height: layout.sheetSize.height,
+                                    child: Stack(
+                                      children: [
+                                        // Pure white 2D CAD drafting paper + crisp black frame
+                                        Positioned.fill(
+                                          child: CustomPaint(
+                                            painter:
+                                                _BlueprintSheetBackgroundPainter(),
+                                          ),
+                                        ),
+                                        // 1:1 B&W CAD image placed edge-to-edge in exact aspect ratio
+                                        Positioned.fromRect(
+                                          rect: bpRect,
+                                          child: Image.memory(
+                                            _currentBlueprintBytes,
+                                            gaplessPlayback: true,
+                                            fit: BoxFit.fill,
+                                            filterQuality: FilterQuality.medium,
+                                          ),
+                                        ),
+                                        // Black-on-white millimeter dimensions, clearances, ruler, hotspots & CAD stamp
+                                        Positioned.fill(
+                                          child: CustomPaint(
+                                            painter: _BlueprintOverlayPainter(
+                                              bpRect: bpRect,
+                                              widthMm: widget.result.widthMm,
+                                              heightMm: widget.result.heightMm,
+                                              gateType: gateMetrics.gateType,
+                                              leafWidthMm:
+                                                  gateMetrics.leafWidthMm,
+                                              hingeGapMm:
+                                                  gateMetrics.hingeGapMm,
+                                              centerGapMm:
+                                                  gateMetrics.centerGapMm,
+                                              title: widget.result.title,
+                                              hotspots: _hotspots,
+                                              showHotspots: _showHotspots &&
+                                                  !_capturingForPdf,
+                                              selectedHotspotId:
+                                                  _selectedHotspot?.id,
+                                              pinnedMeasurements:
+                                                  _pinnedMeasurements,
+                                              draftStartNorm: _capturingForPdf
+                                                  ? null
+                                                  : _draftStartNorm,
+                                              draftEndNorm: _capturingForPdf
+                                                  ? null
+                                                  : _draftEndNorm,
+                                              draftDistanceMm: _capturingForPdf
+                                                  ? null
+                                                  : _draftDistanceMm,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                     ),
                                   ),
-                                  // 1:1 CAD Blueprint image placed inside exact aspect rect
-                                  Positioned.fromRect(
-                                    rect: bpRect,
-                                    child: Image.memory(
-                                      _currentBlueprintBytes,
-                                      gaplessPlayback: true,
-                                      fit: BoxFit.fill,
-                                      filterQuality: FilterQuality.medium,
-                                    ),
-                                  ),
-                                  // Outer dimensions, pinned measurements, live ruler, hotspots & stamp
-                                  Positioned.fill(
-                                    child: CustomPaint(
-                                      painter: _BlueprintOverlayPainter(
-                                        bpRect: bpRect,
-                                        widthMm: widget.result.widthMm,
-                                        heightMm: widget.result.heightMm,
-                                        title: widget.result.title,
-                                        hotspots: _hotspots,
-                                        showHotspots:
-                                            _showHotspots && !_capturingForPdf,
-                                        selectedHotspotId: _selectedHotspot?.id,
-                                        pinnedMeasurements: _pinnedMeasurements,
-                                        draftStartNorm: _capturingForPdf
-                                            ? null
-                                            : _draftStartNorm,
-                                        draftEndNorm: _capturingForPdf
-                                            ? null
-                                            : _draftEndNorm,
-                                        draftDistanceMm: _capturingForPdf
-                                            ? null
-                                            : _draftDistanceMm,
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                                ),
                               ),
                             ),
                           ),
@@ -820,26 +975,63 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
               ),
             ],
 
-            // 4. Apatinis mygtukas: Išsaugoti brėžinį PDF pasiūlymui
+            // 4. Apatiniai mygtukai: Perkelti į Dizaino skyrių + Išsaugoti PDF pasiūlymui
             Padding(
               padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
-              child: FilledButton.icon(
-                onPressed: _isSavingPdfBlueprint ? null : _saveBlueprintForPdf,
-                icon: _isSavingPdfBlueprint
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2.2,
-                          color: Color(0xFF111317),
-                        ),
-                      )
-                    : const Icon(Icons.picture_as_pdf_rounded, size: 19),
-                label: Text(
-                  _isSavingPdfBlueprint
-                      ? 'Saugomas 1:1 brėžinys...'
-                      : 'Išsaugoti brėžinį PDF pasiūlymui',
-                ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: (_isSavingPdfBlueprint || _isTransferringToDesign)
+                        ? null
+                        : _transferToDesignTab,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.accent,
+                      side: const BorderSide(color: AppColors.accent, width: 1.2),
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                    icon: _isTransferringToDesign
+                        ? const SizedBox(
+                            width: 17,
+                            height: 17,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.0,
+                              color: AppColors.accent,
+                            ),
+                          )
+                        : const Icon(Icons.architecture_rounded, size: 19),
+                    label: Text(
+                      _isTransferringToDesign
+                          ? 'Perkeliama į Dizaino skyrių...'
+                          : 'Perkelti į Dizaino skyrių',
+                      style: const TextStyle(fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton.icon(
+                    onPressed: (_isSavingPdfBlueprint || _isTransferringToDesign)
+                        ? null
+                        : _saveBlueprintForPdf,
+                    icon: _isSavingPdfBlueprint
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.2,
+                              color: Color(0xFF111317),
+                            ),
+                          )
+                        : const Icon(Icons.picture_as_pdf_rounded, size: 19),
+                    label: Text(
+                      _isSavingPdfBlueprint
+                          ? 'Saugomas 2D CAD brėžinys...'
+                          : 'Išsaugoti brėžinį PDF pasiūlymui',
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
@@ -852,46 +1044,19 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
 class _BlueprintSheetBackgroundPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
+    // Pure white #FFFFFF CAD drafting sheet
     canvas.drawRect(
       Offset.zero & size,
-      Paint()..color = const Color(0xFF0D2B4E),
+      Paint()..color = const Color(0xFFFFFFFF),
     );
 
-    const double minorStep = 11.0;
-    const int majorEvery = 5;
-    final minorPaint = Paint()
-      ..color = const Color(0xFF143861)
-      ..strokeWidth = 0.65;
-    final majorPaint = Paint()
-      ..color = const Color(0xFF1E4C7D)
-      ..strokeWidth = 1.05;
-
-    final cols = (size.width / minorStep).ceil();
-    for (int i = 0; i <= cols; i++) {
-      final x = i * minorStep;
-      canvas.drawLine(
-        Offset(x, 0),
-        Offset(x, size.height),
-        i % majorEvery == 0 ? majorPaint : minorPaint,
-      );
-    }
-
-    final rows = (size.height / minorStep).ceil();
-    for (int j = 0; j <= rows; j++) {
-      final y = j * minorStep;
-      canvas.drawLine(
-        Offset(0, y),
-        Offset(size.width, y),
-        j % majorEvery == 0 ? majorPaint : minorPaint,
-      );
-    }
-
+    // Subtle engineering hairline border around the full CAD sheet
     canvas.drawRect(
-      Rect.fromLTWH(5, 5, size.width - 10, size.height - 10),
+      Rect.fromLTWH(2, 2, size.width - 4, size.height - 4),
       Paint()
-        ..color = const Color(0x997DD3FC)
+        ..color = const Color(0xFF1E293B)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.1,
+        ..strokeWidth = 1.0,
     );
   }
 
@@ -904,6 +1069,10 @@ class _BlueprintOverlayPainter extends CustomPainter {
     required this.bpRect,
     required this.widthMm,
     required this.heightMm,
+    required this.gateType,
+    required this.leafWidthMm,
+    required this.hingeGapMm,
+    required this.centerGapMm,
     required this.title,
     required this.hotspots,
     required this.showHotspots,
@@ -917,6 +1086,10 @@ class _BlueprintOverlayPainter extends CustomPainter {
   final Rect bpRect;
   final int widthMm;
   final int heightMm;
+  final GateCuttingType gateType;
+  final int leafWidthMm;
+  final int hingeGapMm;
+  final int centerGapMm;
   final String title;
   final List<BlueprintHotspot> hotspots;
   final bool showHotspots;
@@ -926,21 +1099,22 @@ class _BlueprintOverlayPainter extends CustomPainter {
   final Offset? draftEndNorm;
   final int? draftDistanceMm;
 
-  static const Color _cyan = Color(0xFF7DD3FC);
-  static const Color _white = Color(0xFFF0F9FF);
+  static const Color _inkBlack = Color(0xFF0F172A);
+  static const Color _inkMuted = Color(0xFF334155);
+  static const Color _rulerBlue = Color(0xFF0369A1);
 
   @override
   void paint(Canvas canvas, Size size) {
-    // 1. Subtle border around 1:1 gate rect
+    // 1. Clean hairline CAD boundary around 1:1 gate elevation
     canvas.drawRect(
       bpRect,
       Paint()
-        ..color = const Color(0x4D7DD3FC)
+        ..color = const Color(0x550F172A)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0,
+        ..strokeWidth = 0.85,
     );
 
-    // 2. Outer overall dimensions (width bottom, height left)
+    // 2. Outer millimeter dimensions: Anga (bottom), Varčia & Tarpai (top), Aukštis (left)
     _drawOuterDimensions(canvas);
 
     // 3. Pinned ruler measurements (preserved in PDF!)
@@ -953,7 +1127,7 @@ class _BlueprintOverlayPainter extends CustomPainter {
         bpRect.left + m.x2 * bpRect.width,
         bpRect.top + m.y2 * bpRect.height,
       );
-      _drawRulerLine(canvas, p1, p2, '${m.distanceMm} mm', _cyan);
+      _drawRulerLine(canvas, p1, p2, '${m.distanceMm} mm', _rulerBlue);
     }
 
     // 4. Live draft ruler measurement while dragging
@@ -968,7 +1142,7 @@ class _BlueprintOverlayPainter extends CustomPainter {
         bpRect.left + draftEndNorm!.dx * bpRect.width,
         bpRect.top + draftEndNorm!.dy * bpRect.height,
       );
-      _drawRulerLine(canvas, p1, p2, '$draftDistanceMm mm', AppColors.accent);
+      _drawRulerLine(canvas, p1, p2, '$draftDistanceMm mm', const Color(0xFFD97706));
     }
 
     // 5. Subtle translucent interactive hotspots (hidden when capturing PDF or toggled off)
@@ -981,52 +1155,87 @@ class _BlueprintOverlayPainter extends CustomPainter {
         final isSel = hs.id == selectedHotspotId;
         canvas.drawCircle(
           pt,
-          isSel ? 13.0 : 9.0,
+          isSel ? 12.5 : 8.5,
           Paint()
             ..color = isSel
-                ? const Color(0x66F59E0B)
-                : const Color(0x407DD3FC),
+                ? const Color(0x55D97706)
+                : const Color(0x330369A1),
         );
         canvas.drawCircle(
           pt,
-          isSel ? 6.5 : 4.8,
+          isSel ? 6.0 : 4.5,
           Paint()
-            ..color = isSel
-                ? AppColors.accent
-                : const Color(0xCCF0F9FF),
+            ..color = isSel ? AppColors.accent : _rulerBlue,
         );
         canvas.drawCircle(
           pt,
-          isSel ? 6.5 : 4.8,
+          isSel ? 6.0 : 4.5,
           Paint()
-            ..color = const Color(0xFF0D2B4E)
+            ..color = const Color(0xFFFFFFFF)
             ..style = PaintingStyle.stroke
             ..strokeWidth = 1.5,
         );
       }
     }
 
-    // 6. Small technical stamp bottom-right
+    // 6. Small B&W engineering CAD title block bottom-right
     _drawStamp(canvas, size);
   }
 
   void _drawOuterDimensions(Canvas canvas) {
     final linePaint = Paint()
-      ..color = _cyan
-      ..strokeWidth = 1.2;
+      ..color = _inkBlack
+      ..strokeWidth = 1.1;
     final extPaint = Paint()
-      ..color = const Color(0x807DD3FC)
-      ..strokeWidth = 0.85;
+      ..color = _inkMuted
+      ..strokeWidth = 0.75;
 
-    // Bottom width arrow
-    final dimY = bpRect.bottom + 20.0;
+    // Top dimension line: Varčia + Tarpai (mm)
+    final topDimY = bpRect.top - 12.0;
     canvas.drawLine(
-      Offset(bpRect.left, bpRect.bottom + 3),
+      Offset(bpRect.left, bpRect.top - 2),
+      Offset(bpRect.left, topDimY - 4),
+      extPaint,
+    );
+    canvas.drawLine(
+      Offset(bpRect.right, bpRect.top - 2),
+      Offset(bpRect.right, topDimY - 4),
+      extPaint,
+    );
+    _drawArrowLine(
+      canvas,
+      Offset(bpRect.left, topDimY),
+      Offset(bpRect.right, topDimY),
+      linePaint,
+    );
+    final String topText;
+    switch (gateType) {
+      case GateCuttingType.doubleGate:
+        topText =
+            'Varčia: $leafWidthMm mm (×2) · Tarpai: $hingeGapMm/$centerGapMm mm';
+      case GateCuttingType.wicketGate:
+        topText =
+            'Varčia: $leafWidthMm mm · Tarpai: $hingeGapMm/$centerGapMm mm';
+      case GateCuttingType.slidingGate:
+        topText = 'Pravažiavimo anga: $widthMm mm';
+    }
+    _drawPillLabel(
+      canvas,
+      topText,
+      Offset((bpRect.left + bpRect.right) / 2.0, topDimY - 9.5),
+      _inkBlack,
+      fontSize: 9.5,
+    );
+
+    // Bottom opening width arrow: Anga tarp kolonų (mm)
+    final dimY = bpRect.bottom + 15.0;
+    canvas.drawLine(
+      Offset(bpRect.left, bpRect.bottom + 2),
       Offset(bpRect.left, dimY + 5),
       extPaint,
     );
     canvas.drawLine(
-      Offset(bpRect.right, bpRect.bottom + 3),
+      Offset(bpRect.right, bpRect.bottom + 2),
       Offset(bpRect.right, dimY + 5),
       extPaint,
     );
@@ -1038,21 +1247,22 @@ class _BlueprintOverlayPainter extends CustomPainter {
     );
     _drawPillLabel(
       canvas,
-      '$widthMm mm',
-      Offset((bpRect.left + bpRect.right) / 2.0, dimY + 13),
-      _white,
+      'Anga: $widthMm mm',
+      Offset((bpRect.left + bpRect.right) / 2.0, dimY + 12),
+      _inkBlack,
+      fontSize: 10.5,
     );
 
-    // Left height arrow
-    final dimX = bpRect.left - 22.0;
+    // Left height arrow (mm)
+    final dimX = bpRect.left - 18.0;
     canvas.drawLine(
-      Offset(bpRect.left - 3, bpRect.top),
-      Offset(dimX - 5, bpRect.top),
+      Offset(bpRect.left - 2, bpRect.top),
+      Offset(dimX - 4, bpRect.top),
       extPaint,
     );
     canvas.drawLine(
-      Offset(bpRect.left - 3, bpRect.bottom),
-      Offset(dimX - 5, bpRect.bottom),
+      Offset(bpRect.left - 2, bpRect.bottom),
+      Offset(dimX - 4, bpRect.bottom),
       extPaint,
     );
     _drawArrowLine(
@@ -1064,8 +1274,8 @@ class _BlueprintOverlayPainter extends CustomPainter {
     _drawRotatedLabel(
       canvas,
       '$heightMm mm',
-      Offset(dimX - 13, (bpRect.top + bpRect.bottom) / 2.0),
-      _white,
+      Offset(dimX - 12, (bpRect.top + bpRect.bottom) / 2.0),
+      _inkBlack,
     );
   }
 
@@ -1078,15 +1288,15 @@ class _BlueprintOverlayPainter extends CustomPainter {
   ) {
     final paint = Paint()
       ..color = color
-      ..strokeWidth = 1.9
+      ..strokeWidth = 1.8
       ..strokeCap = StrokeCap.round;
 
     _drawArrowLine(canvas, p1, p2, paint);
-    canvas.drawCircle(p1, 3.6, Paint()..color = color);
-    canvas.drawCircle(p2, 3.6, Paint()..color = color);
+    canvas.drawCircle(p1, 3.4, Paint()..color = color);
+    canvas.drawCircle(p2, 3.4, Paint()..color = color);
 
-    final mid = Offset((p1.dx + p2.dx) / 2.0, (p1.dy + p2.dy) / 2.0 - 14.0);
-    _drawPillLabel(canvas, text, mid, color);
+    final mid = Offset((p1.dx + p2.dx) / 2.0, (p1.dy + p2.dy) / 2.0 - 13.0);
+    _drawPillLabel(canvas, text, mid, color, fontSize: 10.5);
   }
 
   void _drawArrowLine(Canvas canvas, Offset start, Offset end, Paint paint) {
@@ -1099,8 +1309,8 @@ class _BlueprintOverlayPainter extends CustomPainter {
     }
     final ux = dx / len;
     final uy = dy / len;
-    const arrowLen = 6.5;
-    const arrowHalfW = 3.2;
+    const arrowLen = 6.0;
+    const arrowHalfW = 2.8;
 
     void head(Offset tip, double dirX, double dirY) {
       final base = Offset(tip.dx - dirX * arrowLen, tip.dy - dirY * arrowLen);
@@ -1127,14 +1337,15 @@ class _BlueprintOverlayPainter extends CustomPainter {
     Canvas canvas,
     String text,
     Offset center,
-    Color textColor,
-  ) {
+    Color textColor, {
+    double fontSize = 10.5,
+  }) {
     final tp = TextPainter(
       text: TextSpan(
         text: text,
         style: TextStyle(
           color: textColor,
-          fontSize: 11,
+          fontSize: fontSize,
           fontWeight: FontWeight.w800,
         ),
       ),
@@ -1143,12 +1354,12 @@ class _BlueprintOverlayPainter extends CustomPainter {
 
     final rect = Rect.fromCenter(
       center: center,
-      width: tp.width + 10,
-      height: tp.height + 4,
+      width: tp.width + 8,
+      height: tp.height + 3,
     );
     canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, const Radius.circular(5)),
-      Paint()..color = const Color(0xEB0A223E),
+      RRect.fromRectAndRadius(rect, const Radius.circular(4)),
+      Paint()..color = const Color(0xF5FFFFFF),
     );
     tp.paint(
       canvas,
@@ -1167,7 +1378,7 @@ class _BlueprintOverlayPainter extends CustomPainter {
         text: text,
         style: TextStyle(
           color: textColor,
-          fontSize: 11,
+          fontSize: 10.5,
           fontWeight: FontWeight.w800,
         ),
       ),
@@ -1179,64 +1390,66 @@ class _BlueprintOverlayPainter extends CustomPainter {
     canvas.rotate(-math.pi / 2);
     final rect = Rect.fromCenter(
       center: Offset.zero,
-      width: tp.width + 10,
-      height: tp.height + 4,
+      width: tp.width + 8,
+      height: tp.height + 3,
     );
     canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, const Radius.circular(5)),
-      Paint()..color = const Color(0xEB0A223E),
+      RRect.fromRectAndRadius(rect, const Radius.circular(4)),
+      Paint()..color = const Color(0xF5FFFFFF),
     );
     tp.paint(canvas, Offset(-tp.width / 2, -tp.height / 2));
     canvas.restore();
   }
 
   void _drawStamp(Canvas canvas, Size size) {
-    const w = 152.0;
-    const h = 36.0;
-    if (size.width < w + 30 || size.height < h + 30) {
+    const w = 138.0;
+    const h = 28.0;
+    if (size.width < w + 60 || size.height < h + 20) {
       return;
     }
-    final rect = Rect.fromLTWH(size.width - w - 10, size.height - h - 10, w, h);
-    canvas.drawRect(rect, Paint()..color = const Color(0xE60A223E));
+    final rect = Rect.fromLTWH(size.width - w - 6, size.height - h - 5, w, h);
+    canvas.drawRect(rect, Paint()..color = const Color(0xFFFFFFFF));
     canvas.drawRect(
       rect,
       Paint()
-        ..color = const Color(0xB37DD3FC)
+        ..color = _inkBlack
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0,
+        ..strokeWidth = 0.85,
     );
     final now = DateTime.now();
     final d =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
 
-    void paintLine(String txt, Offset pos, Color col, double sz) {
+    void paintLine(String txt, Offset pos, Color col, double sz, FontWeight fw) {
       final tp = TextPainter(
         text: TextSpan(
           text: txt,
           style: TextStyle(
             color: col,
             fontSize: sz,
-            fontWeight: FontWeight.w700,
+            fontWeight: fw,
           ),
         ),
         textDirection: TextDirection.ltr,
         maxLines: 1,
         ellipsis: '…',
-      )..layout(maxWidth: w - 10);
+      )..layout(maxWidth: w - 8);
       tp.paint(canvas, pos);
     }
 
     paintLine(
-      '1:1 CAD · $widthMm × $heightMm mm',
-      Offset(rect.left + 6, rect.top + 5),
-      _cyan,
-      8.5,
+      '2D CAD 1:1 · $widthMm × $heightMm mm',
+      Offset(rect.left + 4, rect.top + 3),
+      _inkBlack,
+      7.6,
+      FontWeight.w800,
     );
     paintLine(
       '$title · $d',
-      Offset(rect.left + 6, rect.top + 19),
-      _white,
-      8.0,
+      Offset(rect.left + 4, rect.top + 14.5),
+      _inkMuted,
+      7.2,
+      FontWeight.w600,
     );
   }
 

@@ -23,6 +23,8 @@ class Design2DTransferPayload {
     this.viewMode = DesignCanvasViewMode.workshop,
     this.tracingOpacity = 0.42,
     this.sourceLabel,
+    this.isCadBlueprint = false,
+    this.originalPhotoBytes,
   });
 
   final DesignConfig config;
@@ -31,6 +33,10 @@ class Design2DTransferPayload {
   final DesignCanvasViewMode viewMode;
   final double tracingOpacity;
   final String? sourceLabel;
+
+  /// True when transferred directly as a 1:1 B&W 2D CAD technical drawing from DI Foto / DI Dizaineris.
+  final bool isCadBlueprint;
+  final Uint8List? originalPhotoBytes;
 }
 
 class Design2DHandoff {

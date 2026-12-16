@@ -27,15 +27,15 @@ class LocalBlueprintBuffer {
 class LocalBlueprintProcessor {
   LocalBlueprintProcessor._();
 
-  // Classic engineering CAD blueprint background (#0D2B4E)
-  static const int _bgR = 13;
-  static const int _bgG = 43;
-  static const int _bgB = 78;
+  // Pure white 2D CAD technical drawing background (#FFFFFF)
+  static const int _bgR = 255;
+  static const int _bgG = 255;
+  static const int _bgB = 255;
 
-  // Crisp blueprint cyan-white technical line (#F0F9FF)
-  static const int _fgR = 240;
-  static const int _fgG = 249;
-  static const int _fgB = 255;
+  // Crisp jet-black CAD technical ink line (#0A0A0A)
+  static const int _fgR = 10;
+  static const int _fgG = 10;
+  static const int _fgB = 10;
 
   /// Crops [sourceBytes] to the normalized [cropRect] (`0.0..1.0`), resizes so
   /// the longest edge is at most [maxDimension] px, and pre-computes Sobel edge
@@ -159,8 +159,9 @@ class LocalBlueprintProcessor {
     );
   }
 
-  /// Renders crisp white engineering lines on deep blueprint blue (#0D2B4E)
-  /// from [buffer] at the chosen [sensitivity] (`0.15..1.0`, default `0.55`).
+  /// Renders crisp black 2D CAD technical lines (#0A0A0A) on pure white (#FFFFFF)
+  /// from [buffer] at the chosen [sensitivity] (`0.15..1.0`, default `0.55`),
+  /// preserving 100% of original photograph geometry and lower gate details.
   static Uint8List renderFromBuffer(
     LocalBlueprintBuffer buffer, {
     double sensitivity = 0.55,
@@ -174,9 +175,9 @@ class LocalBlueprintProcessor {
     final edgeThreshold = (1.05 - s * 0.85) * 145.0; // ~130 at 0.15 -> ~29 at 1.0
     final edgeGain = 1.0 / math.max(24.0, 190.0 - s * 135.0);
 
-    // Subtle dark-iron highlight for matte black wrought iron bars
-    final darkBoostWeight = 0.18 + s * 0.24;
-    final darkCutoff = (75 + s * 55).round(); // pixels darker than cutoff get gentle lift
+    // Subtle dark-iron highlight for matte black wrought iron bars & lower panels
+    final darkBoostWeight = 0.22 + s * 0.30;
+    final darkCutoff = (72 + s * 52).round(); // dark wrought iron pixels stay solid black
 
     final sobel = buffer.sobelMag;
     final luma = buffer.luma;
@@ -188,18 +189,22 @@ class LocalBlueprintProcessor {
         double edgeAlpha = 0.0;
         if (mag > edgeThreshold) {
           edgeAlpha = ((mag - edgeThreshold) * edgeGain).clamp(0.0, 1.0);
-          // S-curve contrast punch for sharp CAD line aesthetics
+          // S-curve contrast punch for sharp black-on-white CAD line aesthetics
           edgeAlpha = edgeAlpha * edgeAlpha * (3.0 - 2.0 * edgeAlpha);
         }
 
-        // Gentle boost for very dark wrought iron metalwork
+        // Preserve solid matte-black wrought iron bars & ornaments without losing thin details
         final lum = luma[idx];
         double ironAlpha = 0.0;
         if (lum < darkCutoff) {
           ironAlpha = ((darkCutoff - lum) / darkCutoff) * darkBoostWeight;
         }
 
-        final alpha = math.max(edgeAlpha, ironAlpha).clamp(0.0, 1.0);
+        double alpha = math.max(edgeAlpha, ironAlpha).clamp(0.0, 1.0);
+        // Snap faint noise straight to pure #FFFFFF paper background
+        if (alpha < 0.08) {
+          alpha = 0.0;
+        }
         final r = (_bgR + (_fgR - _bgR) * alpha).round();
         final g = (_bgG + (_fgG - _bgG) * alpha).round();
         final b = (_bgB + (_fgB - _bgB) * alpha).round();

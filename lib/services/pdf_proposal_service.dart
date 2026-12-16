@@ -359,78 +359,111 @@ class PdfProposalService {
           ),
 
           // -----------------------------------------------------------------
-          // 1 DALIS – VIZUALIZACIJA (DI Dizainerio JPEG)
+          // 1 DALIS – VIZUALIZACIJA (DI Dizainerio / objekto nuotrauka)
+          // Wrapped in an indivisible Row so MultiPage never splits a frame across pages.
           // -----------------------------------------------------------------
           if (hasAiPhoto) ...[
-            pw.SizedBox(height: 16),
-            _buildSectionHeader(nextSection('VIZUALIZACIJA')),
-            pw.SizedBox(height: 8),
-            pw.Container(
-              padding: const pw.EdgeInsets.all(8),
-              decoration: pw.BoxDecoration(
-                color: PdfColors.white,
-                border: pw.Border.all(color: _border, width: 0.9),
-                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
-              ),
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-                children: [
-                  pw.Center(
-                    child: pw.Image(
-                      pw.MemoryImage(options.aiPhotoBytes!),
-                      height: 225,
-                      fit: pw.BoxFit.contain,
-                    ),
+            pw.SizedBox(height: 14),
+            pw.Row(
+              children: [
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                    children: [
+                      _buildSectionHeader(nextSection('VIZUALIZACIJA')),
+                      pw.SizedBox(height: 8),
+                      pw.Container(
+                        padding: const pw.EdgeInsets.all(6),
+                        decoration: pw.BoxDecoration(
+                          color: PdfColors.white,
+                          border: pw.Border.all(color: _border, width: 0.9),
+                          borderRadius:
+                              const pw.BorderRadius.all(pw.Radius.circular(6)),
+                        ),
+                        child: pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                          children: [
+                            pw.ConstrainedBox(
+                              constraints:
+                                  const pw.BoxConstraints(maxHeight: 220),
+                              child: pw.Center(
+                                child: pw.Image(
+                                  pw.MemoryImage(options.aiPhotoBytes!),
+                                  fit: pw.BoxFit.contain,
+                                ),
+                              ),
+                            ),
+                            pw.SizedBox(height: 5),
+                            pw.Text(
+                              'Dizaino vizualizacija · $productTitle',
+                              textAlign: pw.TextAlign.center,
+                              style: const pw.TextStyle(
+                                fontSize: 9,
+                                color: _textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  pw.SizedBox(height: 6),
-                  pw.Text(
-                    'Dizaino vizualizacija · $productTitle',
-                    textAlign: pw.TextAlign.center,
-                    style: const pw.TextStyle(
-                      fontSize: 9,
-                      color: _textMuted,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ],
 
           // -----------------------------------------------------------------
-          // 2 DALIS – TECHNINIS BRĖŽINYS (2D Blueprint)
+          // 2 DALIS – TECHNINIS BRĖŽINYS (2D CAD BRĖŽINYS)
+          // Single full-width B&W 2D CAD inside an indivisible Row so MultiPage
+          // NEVER leaves an empty white box on Page 1 or duplicates it on Page 2.
           // -----------------------------------------------------------------
           if (hasBlueprint) ...[
-            pw.SizedBox(height: 16),
-            _buildSectionHeader(nextSection('TECHNINIS BRĖŽINYS (2D BLUEPRINT)')),
-            pw.SizedBox(height: 8),
-            pw.Container(
-              padding: const pw.EdgeInsets.all(8),
-              decoration: pw.BoxDecoration(
-                color: PdfColors.white,
-                border: pw.Border.all(color: _border, width: 0.9),
-                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6)),
-              ),
-              child: pw.Column(
-                crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-                children: [
-                  pw.Center(
-                    child: pw.Image(
-                      pw.MemoryImage(options.blueprintBytes!),
-                      height: 225,
-                      fit: pw.BoxFit.contain,
-                    ),
+            pw.SizedBox(height: 14),
+            pw.Row(
+              children: [
+                pw.Expanded(
+                  child: pw.Column(
+                    crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                    children: [
+                      _buildSectionHeader(
+                        nextSection('TECHNINIS BRĖŽINYS (2D CAD BRĖŽINYS)'),
+                      ),
+                      pw.SizedBox(height: 8),
+                      pw.Container(
+                        padding: const pw.EdgeInsets.all(6),
+                        decoration: pw.BoxDecoration(
+                          color: PdfColors.white,
+                          border: pw.Border.all(color: _border, width: 0.9),
+                          borderRadius:
+                              const pw.BorderRadius.all(pw.Radius.circular(6)),
+                        ),
+                        child: pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+                          children: [
+                            pw.ConstrainedBox(
+                              constraints:
+                                  const pw.BoxConstraints(maxHeight: 265),
+                              child: pw.Image(
+                                pw.MemoryImage(options.blueprintBytes!),
+                                fit: pw.BoxFit.contain,
+                              ),
+                            ),
+                            pw.SizedBox(height: 5),
+                            pw.Text(
+                              '2D CAD techninis brėžinys (1:1) su matmenimis milimetrais',
+                              textAlign: pw.TextAlign.center,
+                              style: const pw.TextStyle(
+                                fontSize: 9,
+                                color: _textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  pw.SizedBox(height: 6),
-                  pw.Text(
-                    'Inžinerinis 2D brėžinys su pagrindiniais matmenimis milimetrais',
-                    textAlign: pw.TextAlign.center,
-                    style: const pw.TextStyle(
-                      fontSize: 9,
-                      color: _textMuted,
-                    ),
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ],
 
@@ -438,7 +471,7 @@ class PdfProposalService {
           // 3 DALIS – KAINA IR SĄLYGOS
           // -----------------------------------------------------------------
           if (options.includePricing) ...[
-            pw.SizedBox(height: 16),
+            pw.SizedBox(height: 14),
             _buildSectionHeader(nextSection('KAINA IR SĄLYGOS')),
             pw.SizedBox(height: 8),
 
