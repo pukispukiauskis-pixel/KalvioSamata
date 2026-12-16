@@ -2498,10 +2498,12 @@ void main() {
       expect(find.text('1,500 m (Rėmo šonas)'), findsWidgets);
 
       await tester.scrollUntilVisible(
-        find.text('2,465 m (Skersinė juosta)').first,
+        find.text('Juosta 40x4'),
         180,
         scrollable: find.byType(Scrollable).last,
       );
+      await tester.drag(find.byType(Scrollable).last, const Offset(0, -220));
+      await tester.pumpAndSettle();
       expect(find.text('2,465 m (Skersinė juosta)'), findsWidgets);
 
       // Tap 45° -> Rėmo apačia recalculates live to 2,565 m, Skersinė juosta stays 2,465 m!
@@ -2510,10 +2512,12 @@ void main() {
 
       expect(find.text('2,465 m (Skersinė juosta)'), findsWidgets);
       await tester.scrollUntilVisible(
-        find.text('2,565 m (Rėmo apačia)').first,
+        find.text('50x50x2 vamzdis'),
         -180,
         scrollable: find.byType(Scrollable).last,
       );
+      await tester.drag(find.byType(Scrollable).last, const Offset(0, 220));
+      await tester.pumpAndSettle();
       expect(find.text('2,565 m (Rėmo apačia)'), findsWidgets);
     },
   );
