@@ -3851,7 +3851,7 @@ void main() {
       );
 
       // 3. Simulate Windows PC making newer edits & adding a new estimate
-      final t2 = DateTime.utc(2026, 12, 20, 11, 30);
+      final t2 = DateTime.now().toUtc().add(const Duration(minutes: 5));
       backend.estimates['est_phone_1'] = CloudEstimateRow(
         id: 'est_phone_1',
         payload: localEst
