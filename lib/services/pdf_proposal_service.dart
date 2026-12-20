@@ -1,9 +1,11 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../models/estimate.dart';
@@ -877,11 +879,15 @@ class PdfProposalService {
     );
   }
 
-  /// Saves PDF directly into Android Downloads/KalvioSamata via MediaStore.
+  /// Saves PDF directly into Android Downloads/KalvioSamata via MediaStore (or downloads in browser on Web).
   static Future<String> savePdfToDevice({
     required Uint8List pdfBytes,
     required String fileName,
   }) async {
+    if (kIsWeb) {
+      await Printing.sharePdf(bytes: pdfBytes, filename: fileName);
+      return fileName;
+    }
     try {
       final saved = await _mediaChannel.invokeMethod<String>(
         'savePdfToDownloads',
@@ -903,12 +909,16 @@ class PdfProposalService {
     return outFile.path;
   }
 
-  /// Shares PDF via Android Share Sheet (WhatsApp, Messenger, Email, etc.).
+  /// Shares PDF via Android Share Sheet or browser download on Web.
   static Future<void> sharePdf({
     required Uint8List pdfBytes,
     required String fileName,
     required String caption,
   }) async {
+    if (kIsWeb) {
+      await Printing.sharePdf(bytes: pdfBytes, filename: fileName);
+      return;
+    }
     final tempDir = await getTemporaryDirectory();
     final tempFile = File('${tempDir.path}${Platform.pathSeparator}$fileName');
     await tempFile.writeAsBytes(pdfBytes, flush: true);

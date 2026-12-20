@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:image/image.dart' as img;
@@ -564,11 +565,22 @@ class ImageGenerationService {
     return 'Nepavyko sugeneruoti vaizdo.';
   }
 
-  /// Saves JPEG into Android Pictures/KalvioSamata (Gallery) via native MediaStore channel.
+  /// Saves JPEG into Android Pictures/KalvioSamata (or downloads in browser on Web).
   static Future<String> saveJpegToDevice({
     required Uint8List jpegBytes,
     required String fileName,
   }) async {
+    if (kIsWeb) {
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile.fromData(jpegBytes, mimeType: 'image/jpeg', name: fileName),
+          ],
+          subject: 'Kalvio Sąmata – DI dizainas',
+        ),
+      );
+      return fileName;
+    }
     try {
       final savedPath = await _mediaChannel.invokeMethod<String>(
         'saveJpegToGallery',
@@ -590,12 +602,24 @@ class ImageGenerationService {
     return outFile.path;
   }
 
-  /// Shares JPEG file via Android Share Sheet (Messenger, WhatsApp, etc.).
+  /// Shares JPEG file via Android Share Sheet or browser on Web.
   static Future<void> shareJpeg({
     required Uint8List jpegBytes,
     required String fileName,
     required String caption,
   }) async {
+    if (kIsWeb) {
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [
+            XFile.fromData(jpegBytes, mimeType: 'image/jpeg', name: fileName),
+          ],
+          text: caption,
+          subject: 'Kalvio Sąmata – DI dizainas',
+        ),
+      );
+      return;
+    }
     final tempDir = await getTemporaryDirectory();
     final tempFile = File('${tempDir.path}${Platform.pathSeparator}$fileName');
     await tempFile.writeAsBytes(jpegBytes, flush: true);

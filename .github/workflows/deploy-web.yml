@@ -1,0 +1,67 @@
+name: Deploy Web App (GitHub Pages)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build_and_deploy_web:
+    name: Build & Deploy Flutter Web to GitHub Pages
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate fresh Flutter Web scaffold
+        run: |
+          flutter create --platforms=web --org lt.kalviosamata --project-name kalvio_samata /tmp/web_scaffold
+          rm -rf web
+          cp -r /tmp/web_scaffold/web web
+          rm -rf /tmp/web_scaffold
+          sed -i 's/<title>.*<\/title>/<title>Kalvio Sąmata<\/title>/' web/index.html
+          sed -i 's/<body>/<body style="background-color:#0F1216;margin:0;">/' web/index.html
+          sed -i 's/"name": ".*"/"name": "Kalvio Sąmata"/' web/manifest.json
+          sed -i 's/"short_name": ".*"/"short_name": "Kalvio Sąmata"/' web/manifest.json
+          sed -i 's/"background_color": ".*"/"background_color": "#0F1216"/' web/manifest.json
+          sed -i 's/"theme_color": ".*"/"theme_color": "#F59E0B"/' web/manifest.json
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Build Flutter Web (Release)
+        run: |
+          flutter build web --release --base-href "/KalvioSamata/"
+          touch build/web/.nojekyll
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

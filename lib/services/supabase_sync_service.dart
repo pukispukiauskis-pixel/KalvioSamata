@@ -1097,6 +1097,7 @@ class SupabaseSyncService {
         msg.contains('connection refused') ||
         msg.contains('clientexception') ||
         msg.contains('xmlhttprequest') ||
+        msg.contains('failed to fetch') ||
         msg.contains('timed out');
   }
 

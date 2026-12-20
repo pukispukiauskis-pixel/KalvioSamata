@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -71,6 +72,9 @@ class ProjectMediaService {
     required String prefix,
     required String extension,
   }) async {
+    if (kIsWeb) {
+      return null;
+    }
     try {
       final baseDir = await getApplicationDocumentsDirectory();
       final mediaDir = Directory('${baseDir.path}${Platform.pathSeparator}kalvio_media');
@@ -109,7 +113,7 @@ class ProjectMediaService {
   }
 
   static Future<Uint8List?> readImageBytesFromPath(String? path) async {
-    if (path == null || path.trim().isEmpty) {
+    if (kIsWeb || path == null || path.trim().isEmpty) {
       return null;
     }
     try {

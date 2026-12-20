@@ -46,8 +46,15 @@ class SupabaseConfig {
       'lt.kalviosamata.app://login-callback/';
 
   /// Dynamic OAuth redirect URL:
-  /// - Web: uses current origin (`Uri.base.origin`, equivalent to `window.location.origin`)
+  /// - Web: uses current origin + base path (`Uri.base.origin + Uri.base.path`,
+  ///   so both GitHub Pages `/KalvioSamata/` and root domains/localhost work seamlessly)
   /// - Android / Desktop: uses custom deep link `lt.kalviosamata.app://login-callback/`
-  static String get oauthRedirectUrl =>
-      kIsWeb ? Uri.base.origin : mobileRedirectUrl;
+  static String get oauthRedirectUrl {
+    if (!kIsWeb) {
+      return mobileRedirectUrl;
+    }
+    final path = Uri.base.path;
+    final cleanPath = path.isEmpty ? '/' : path;
+    return '${Uri.base.origin}$cleanPath';
+  }
 }

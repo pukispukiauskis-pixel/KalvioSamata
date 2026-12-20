@@ -137,6 +137,9 @@ class AppUpdateService {
   }
 
   static Future<UpdateInfo?> checkForUpdate() async {
+    if (kIsWeb) {
+      return null;
+    }
     final currentVersion = currentVersionNotifier.value.isNotEmpty
         ? currentVersionNotifier.value
         : await loadCurrentVersion();
