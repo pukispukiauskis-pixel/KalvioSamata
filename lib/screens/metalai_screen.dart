@@ -404,19 +404,19 @@ class _MetalaiScreenState extends State<MetalaiScreen>
                   const SizedBox(height: 10),
                   Expanded(
                     child: filtered.isEmpty
-                        ? Center(
+                        ? const Center(
                             child: Padding(
-                              padding: const EdgeInsets.all(24),
+                              padding: EdgeInsets.all(24),
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const Icon(
+                                  Icon(
                                     Icons.search_off_rounded,
                                     size: 42,
                                     color: AppColors.textSecondary,
                                   ),
-                                  const SizedBox(height: 12),
-                                  const Text(
+                                  SizedBox(height: 12),
+                                  Text(
                                     'Nerasta atitinkančių metalų',
                                     style: TextStyle(
                                       fontSize: 16,
@@ -424,8 +424,8 @@ class _MetalaiScreenState extends State<MetalaiScreen>
                                       color: AppColors.textPrimary,
                                     ),
                                   ),
-                                  const SizedBox(height: 6),
-                                  const Text(
+                                  SizedBox(height: 6),
+                                  Text(
                                     'Pakeiskite paieškos frazę arba spauskite „+“, kad pridėtumėte naują įrašą.',
                                     textAlign: TextAlign.center,
                                     style: TextStyle(

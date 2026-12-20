@@ -642,6 +642,7 @@ class _ActiveProjectQuickBar extends StatelessWidget {
               ),
             ],
           ),
+        ),
       ),
     );
   }
