@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -7,6 +8,7 @@ import '../models/estimate.dart';
 import '../models/metal_item.dart';
 import '../models/project_tracking.dart';
 import 'settings_service.dart';
+import 'supabase_sync_service.dart';
 
 /// Local-only persistence store for internal "Planas vs. Faktas" time & profit tracking.
 /// Kept completely isolated from client PDF proposal generation.
@@ -113,9 +115,16 @@ class ProjectTrackingStore {
     if (tracking.estimateId.isEmpty) {
       return;
     }
-    _records[tracking.estimateId] = tracking;
+    final stamped = tracking.updatedAt != null
+        ? tracking
+        : tracking.copyWith(updatedAt: DateTime.now());
+    _records[stamped.estimateId] = stamped;
     await _persist();
     changes.value++;
+    unawaited(
+      SupabaseSyncService.instance.clearTrackingDeleted(stamped.estimateId),
+    );
+    SupabaseSyncService.instance.notifyLocalChange();
   }
 
   Future<void> deleteForEstimate(String estimateId) async {
@@ -123,7 +132,20 @@ class ProjectTrackingStore {
     if (_records.remove(estimateId) != null) {
       await _persist();
       changes.value++;
+      unawaited(SupabaseSyncService.instance.recordTrackingDeleted(estimateId));
     }
+  }
+
+  Map<String, ProjectTracking> exportAllRecords() =>
+      Map<String, ProjectTracking>.from(_records);
+
+  Future<void> applySyncedRecords(Map<String, ProjectTracking> merged) async {
+    await ensureLoaded();
+    _records
+      ..clear()
+      ..addAll(merged);
+    await _persist();
+    changes.value++;
   }
 
   /// Finds the primary active project for the quick top banner on Sąmata screen:

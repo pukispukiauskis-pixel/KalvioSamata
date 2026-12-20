@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/estimate.dart';
+import 'supabase_sync_service.dart';
 
 class EstimateStorage {
   static const String _storageKey = 'kalvio_samata_estimates_v1';
@@ -51,6 +53,8 @@ class EstimateStorage {
     current.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     await saveEstimates(current);
     changes.value++;
+    unawaited(SupabaseSyncService.instance.clearEstimateDeleted(estimate.id));
+    SupabaseSyncService.instance.notifyLocalChange();
     return current;
   }
 
@@ -59,6 +63,13 @@ class EstimateStorage {
     current.removeWhere((e) => e.id == id);
     await saveEstimates(current);
     changes.value++;
+    unawaited(SupabaseSyncService.instance.recordEstimateDeleted(id));
     return current;
+  }
+
+  /// Applies merged estimates pulled from Supabase without re-triggering push.
+  Future<void> applySyncedEstimates(List<Estimate> merged) async {
+    await saveEstimates(merged);
+    changes.value++;
   }
 }

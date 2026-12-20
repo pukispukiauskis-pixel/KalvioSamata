@@ -20,6 +20,7 @@ dependencies:
   image: ^4.5.4
   pdf: ^3.13.1
   printing: ^5.15.1
+  supabase_flutter: ^2.8.4
 
 dev_dependencies:
   flutter_test:

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -40,6 +41,7 @@ import 'package:kalvio_samata/services/pdf_proposal_service.dart';
 import 'package:kalvio_samata/services/project_media_service.dart';
 import 'package:kalvio_samata/services/project_tracking_store.dart';
 import 'package:kalvio_samata/services/settings_service.dart';
+import 'package:kalvio_samata/services/supabase_sync_service.dart';
 import 'package:kalvio_samata/services/workshop_calculators.dart';
 import 'package:kalvio_samata/widgets/blueprint_mode_picker_sheet.dart';
 import 'package:kalvio_samata/widgets/ornament_painter.dart';
@@ -67,6 +69,7 @@ void main() {
     OffcutsStore.instance.resetForTest();
     HardwareKitsStore.instance.resetForTest();
     ProjectTrackingStore.instance.resetForTest();
+    SupabaseSyncService.instance.resetForTest();
   });
 
   test('MetalsCatalog contains all 52 default items and computes €/m & €/kg', () {
@@ -3790,6 +3793,151 @@ void main() {
     },
   );
 
+  test(
+    'SupabaseSyncService preserves local data on first login, merges two-way by updated_at, and handles offline mode',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+
+      final backend = _FakeCloudSyncBackend();
+      SupabaseSyncService.instance.setBackendForTest(backend);
+
+      // 1. Create local data BEFORE signing in (offline-first)
+      final t1 = DateTime.utc(2026, 12, 20, 10, 0);
+      final localEst = Estimate(
+        id: 'est_phone_1',
+        title: 'Telefono vartai 4.0 x 1.8 m',
+        createdAt: t1,
+        updatedAt: t1,
+        laborCost: 450.0,
+        metals: const [
+          EstimateMetalLine(
+            id: 'm1',
+            metalId: 'pipe_60x40x2',
+            metalName: '60x40x2 vamzdis',
+            metalUnit: MetalUnit.meter,
+            weightPerUnit: 2.93,
+            pricePerUnit: 4.0,
+            unit: QuantityUnit.meters,
+            quantity: 20.0,
+          ),
+        ],
+      );
+      await EstimateStorage().upsertEstimate(localEst);
+
+      final localTracking = ProjectTracking(
+        estimateId: 'est_phone_1',
+        status: ProjectStatus.inProgress,
+        productionSeconds: 7200,
+        timerStartedAt: t1,
+        updatedAt: t1,
+        clientPriceEur: 538.0,
+      );
+      await ProjectTrackingStore.instance.upsert(localTracking);
+      await MetalsStore.instance.setBasePricePerKg(1.55);
+
+      // 2. First sign-in with Google -> local data MUST NOT be deleted; uploaded to cloud!
+      await SupabaseSyncService.instance.signInWithGoogle();
+      expect(SupabaseSyncService.instance.isSignedIn, isTrue);
+      expect(
+        SupabaseSyncService.instance.stateNotifier.value.status,
+        CloudSyncStatus.synced,
+      );
+      expect(backend.estimates['est_phone_1']?.deleted, isFalse);
+      expect(backend.tracking['est_phone_1']?.deleted, isFalse);
+      expect(
+        backend.workspaceDocs[SupabaseSyncService.docKeyMetals]
+            ?.payload['basePricePerKg'],
+        1.55,
+      );
+
+      // 3. Simulate Windows PC making newer edits & adding a new estimate
+      final t2 = DateTime.utc(2026, 12, 20, 11, 30);
+      backend.estimates['est_phone_1'] = CloudEstimateRow(
+        id: 'est_phone_1',
+        payload: localEst
+            .copyWith(title: 'Telefono vartai (PC redaguota)', updatedAt: t2)
+            .toJson(),
+        updatedAt: t2,
+      );
+      backend.estimates['est_pc_2'] = CloudEstimateRow(
+        id: 'est_pc_2',
+        payload: Estimate(
+          id: 'est_pc_2',
+          title: 'Kompiuterio balkonas 3.0 x 1.0 m',
+          createdAt: t2,
+          updatedAt: t2,
+          metals: const [],
+        ).toJson(),
+        updatedAt: t2,
+      );
+      backend.workspaceDocs[SupabaseSyncService.docKeyMetals] =
+          CloudWorkspaceDoc(
+        docKey: SupabaseSyncService.docKeyMetals,
+        payload: {
+          ...MetalsStore.instance.exportForSync(),
+          'basePricePerKg': 1.75,
+        },
+        updatedAt: t2,
+      );
+
+      final ok = await SupabaseSyncService.instance.syncNow();
+      expect(ok, isTrue);
+
+      final mergedEstimates = await EstimateStorage().loadEstimates();
+      expect(mergedEstimates.length, 2);
+      expect(
+        mergedEstimates.firstWhere((e) => e.id == 'est_phone_1').title,
+        'Telefono vartai (PC redaguota)',
+      );
+      expect(mergedEstimates.any((e) => e.id == 'est_pc_2'), isTrue);
+      expect(MetalsStore.instance.basePricePerKg, 1.75);
+
+      // 4. Simulate offline network error -> status becomes ○ Be interneto, local data untouched
+      backend.throwOffline = true;
+      final offlineOk = await SupabaseSyncService.instance.syncNow();
+      expect(offlineOk, isFalse);
+      expect(
+        SupabaseSyncService.instance.stateNotifier.value.status,
+        CloudSyncStatus.offline,
+      );
+      expect((await EstimateStorage().loadEstimates()).length, 2);
+    },
+  );
+
+  testWidgets(
+    'SettingsScreen Cloud Sync block signs in with Google, shows status & email, syncs, and signs out',
+    (WidgetTester tester) async {
+      final backend = _FakeCloudSyncBackend();
+      SupabaseSyncService.instance.setBackendForTest(backend);
+
+      await tester.pumpWidget(
+        const KalvioSamataApp(enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Nustatymai').first);
+      await tester.pumpAndSettle();
+
+      // Signed out state at the very top of SettingsScreen
+      expect(find.text('Sinchronizacija (Debesis)'), findsOneWidget);
+      expect(find.text('Prisijungti su Google'), findsOneWidget);
+
+      // Tap "Prisijungti su Google" -> displays email, ● Sinchronizuota, Sync Now, Sign Out
+      await tester.tap(find.text('Prisijungti su Google'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('kalvis@example.com'), findsOneWidget);
+      expect(find.text('● Sinchronizuota'), findsOneWidget);
+      expect(find.text('Sinchronizuoti dabar'), findsOneWidget);
+      expect(find.text('Atsijungti'), findsOneWidget);
+
+      // Tap "Atsijungti" -> returns to signed-out button
+      await tester.tap(find.text('Atsijungti'));
+      await tester.pumpAndSettle();
+      expect(find.text('Prisijungti su Google'), findsOneWidget);
+    },
+  );
+
   testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (
     WidgetTester tester,
   ) async {
@@ -3813,4 +3961,96 @@ void main() {
     expect(find.text('Vėliau'), findsOneWidget);
     expect(find.text('Atnaujinti dabar'), findsOneWidget);
   });
+}
+
+class _FakeCloudSyncBackend implements CloudSyncBackend {
+  String? _uid;
+  String? _email;
+  bool throwOffline = false;
+
+  final Map<String, CloudEstimateRow> estimates = {};
+  final Map<String, CloudTrackingRow> tracking = {};
+  final Map<String, CloudWorkspaceDoc> workspaceDocs = {};
+
+  @override
+  String? get currentUserId => _uid;
+
+  @override
+  String? get currentUserEmail => _email;
+
+  void _checkOnline() {
+    if (throwOffline) {
+      throw const SocketException('No internet');
+    }
+  }
+
+  @override
+  Future<void> signInWithGoogle() async {
+    _checkOnline();
+    _uid = 'user_google_123';
+    _email = 'kalvis@example.com';
+  }
+
+  @override
+  Future<void> signOut() async {
+    _uid = null;
+    _email = null;
+  }
+
+  @override
+  Future<List<CloudEstimateRow>> fetchEstimates(String userId) async {
+    _checkOnline();
+    return estimates.values.toList();
+  }
+
+  @override
+  Future<void> upsertEstimates(
+    String userId,
+    List<CloudEstimateRow> rows,
+  ) async {
+    _checkOnline();
+    for (final r in rows) {
+      estimates[r.id] = r;
+    }
+  }
+
+  @override
+  Future<List<CloudTrackingRow>> fetchTracking(String userId) async {
+    _checkOnline();
+    return tracking.values.toList();
+  }
+
+  @override
+  Future<void> upsertTracking(
+    String userId,
+    List<CloudTrackingRow> rows,
+  ) async {
+    _checkOnline();
+    for (final r in rows) {
+      tracking[r.estimateId] = r;
+    }
+  }
+
+  @override
+  Future<List<CloudWorkspaceDoc>> fetchWorkspaceDocs(String userId) async {
+    _checkOnline();
+    return workspaceDocs.values.toList();
+  }
+
+  @override
+  Future<void> upsertWorkspaceDocs(
+    String userId,
+    List<CloudWorkspaceDoc> docs,
+  ) async {
+    _checkOnline();
+    for (final d in docs) {
+      workspaceDocs[d.docKey] = d;
+    }
+  }
+
+  @override
+  void startRealtime(String userId, VoidCallback onRemoteChange) {}
+
+  @override
+  void stopRealtime() {}
 }

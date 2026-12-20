@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/hardware_kit.dart';
+import 'supabase_sync_service.dart';
 
 class HardwareKitsStore extends ChangeNotifier {
   HardwareKitsStore._();
@@ -177,12 +179,39 @@ class HardwareKitsStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _saveToPrefs() async {
+  Future<void> _saveToPrefs({bool notifySync = true}) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _storageKey,
       jsonEncode(_kits.map((kit) => kit.toJson()).toList()),
     );
+    if (notifySync) {
+      unawaited(
+        SupabaseSyncService.instance
+            .recordLocalDocUpdated(SupabaseSyncService.docKeyHardwareKits),
+      );
+    }
+  }
+
+  Map<String, dynamic> exportForSync() {
+    return {
+      'kits': _kits.map((kit) => kit.toJson()).toList(),
+    };
+  }
+
+  Future<void> applyFromSync(Map<String, dynamic> payload) async {
+    final rawKits = payload['kits'] as List<dynamic>? ?? const [];
+    final parsed = rawKits
+        .whereType<Map<String, dynamic>>()
+        .map(HardwareKit.fromJson)
+        .where((kit) => kit.name.trim().isNotEmpty)
+        .toList();
+    if (parsed.isNotEmpty) {
+      _kits = parsed;
+    }
+    _loaded = true;
+    await _saveToPrefs(notifySync: false);
+    notifyListeners();
   }
 
   Future<void> upsertKit(HardwareKit kit) async {

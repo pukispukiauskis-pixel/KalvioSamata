@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'screens/di_dizaineris_screen.dart';
@@ -13,10 +15,13 @@ import 'services/metals_store.dart';
 import 'services/offcuts_store.dart';
 import 'services/project_tracking_store.dart';
 import 'services/settings_service.dart';
+import 'services/supabase_sync_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/update_dialog.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await SupabaseSyncService.instance.initialize();
   runApp(const KalvioSamataApp());
 }
 
@@ -53,7 +58,7 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   static const int _diFotoTabIndex = 2;
   static const int _dizainasTabIndex = 4;
 
@@ -70,6 +75,7 @@ class _HomeShellState extends State<HomeShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     DiFotoHandoff.onRequestSwitchToDiFoto = _switchToDiFoto;
     Design2DHandoff.onRequestSwitchToDizainas = _switchToDizainas;
     _initVersionAndUpdates();
@@ -77,6 +83,7 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (DiFotoHandoff.onRequestSwitchToDiFoto == _switchToDiFoto) {
       DiFotoHandoff.onRequestSwitchToDiFoto = null;
     }
@@ -84,6 +91,14 @@ class _HomeShellState extends State<HomeShell> {
       Design2DHandoff.onRequestSwitchToDizainas = null;
     }
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        SupabaseSyncService.instance.isSignedIn) {
+      unawaited(SupabaseSyncService.instance.syncNow());
+    }
   }
 
   void _switchToDiFoto() {

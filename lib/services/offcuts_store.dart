@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/offcut_item.dart';
+import 'supabase_sync_service.dart';
 
 class OffcutsStore extends ChangeNotifier {
   OffcutsStore._();
@@ -72,13 +74,37 @@ class OffcutsStore extends ChangeNotifier {
     });
   }
 
-  Future<void> _saveToPrefs() async {
+  Future<void> _saveToPrefs({bool notifySync = true}) async {
     _sortItems();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _storageKey,
       jsonEncode(_items.map((item) => item.toJson()).toList()),
     );
+    if (notifySync) {
+      unawaited(
+        SupabaseSyncService.instance
+            .recordLocalDocUpdated(SupabaseSyncService.docKeyOffcuts),
+      );
+    }
+  }
+
+  Map<String, dynamic> exportForSync() {
+    return {
+      'items': _items.map((item) => item.toJson()).toList(),
+    };
+  }
+
+  Future<void> applyFromSync(Map<String, dynamic> payload) async {
+    final rawItems = payload['items'] as List<dynamic>? ?? const [];
+    _items = rawItems
+        .whereType<Map<String, dynamic>>()
+        .map(OffcutItem.fromJson)
+        .where((item) => item.lengthMeters > 0.01 && item.quantity > 0)
+        .toList();
+    _loaded = true;
+    await _saveToPrefs(notifySync: false);
+    notifyListeners();
   }
 
   /// Adds an offcut to the warehouse. If an offcut of the same metal and matching

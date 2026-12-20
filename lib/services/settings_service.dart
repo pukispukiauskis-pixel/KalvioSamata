@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/cutting_plan.dart';
 import '../models/estimate.dart';
 import '../models/project_tracking.dart';
+import 'supabase_sync_service.dart';
 
 enum AiAnalysisProvider {
   gemini,
@@ -455,7 +458,95 @@ class SettingsService {
 
     settingsNotifier.value = cleaned;
     hasApiKeyNotifier.value = cleaned.geminiApiKey.isNotEmpty;
+    unawaited(
+      SupabaseSyncService.instance
+          .recordLocalDocUpdated(SupabaseSyncService.docKeySettings),
+    );
     return cleaned;
+  }
+
+  static Map<String, dynamic> exportForSync() {
+    final s = settingsNotifier.value;
+    return {
+      'analysisProvider': s.analysisProvider.id,
+      'geminiApiKey': s.geminiApiKey,
+      'geminiAnalysisModel': s.geminiAnalysisModel,
+      'openaiApiKey': s.openaiApiKey,
+      'openaiAnalysisModel': s.openaiAnalysisModel,
+      'anthropicApiKey': s.anthropicApiKey,
+      'anthropicAnalysisModel': s.anthropicAnalysisModel,
+      'imageGenProvider': s.imageGenProvider.id,
+      'geminiImageModel': s.geminiImageModel,
+      'falApiKey': s.falApiKey,
+      'fluxModel': s.fluxModel,
+      'businessName': s.businessName,
+      'businessPhone': s.businessPhone,
+      'businessEmail': s.businessEmail,
+      'businessCityNote': s.businessCityNote,
+      'defaultJointType': s.defaultJointType.name,
+      'defaultHingeGapMm': s.defaultHingeGapMm,
+      'defaultCenterGapMm': s.defaultCenterGapMm,
+      'defaultWeldingCostMode': s.defaultWeldingCostMode.name,
+      'defaultWeldingPercent': s.defaultWeldingPercent,
+      'defaultWeldingFixedEur': s.defaultWeldingFixedEur,
+      'targetHourlyRateEur': s.targetHourlyRateEur,
+      'defaultOverheadMode': s.defaultOverheadMode.name,
+      'defaultOverheadPercent': s.defaultOverheadPercent,
+      'defaultOverheadPerHourEur': s.defaultOverheadPerHourEur,
+    };
+  }
+
+  static Future<void> applyFromSync(Map<String, dynamic> payload) async {
+    final cur = settingsNotifier.value;
+    String str(String k, String fb) =>
+        payload[k] is String ? (payload[k] as String) : fb;
+    double dbl(String k, double fb) =>
+        (payload[k] as num?)?.toDouble() ?? fb;
+
+    final merged = AiSettings(
+      analysisProvider: payload['analysisProvider'] is String
+          ? AiAnalysisProvider.fromId(payload['analysisProvider'] as String)
+          : cur.analysisProvider,
+      geminiApiKey: str('geminiApiKey', cur.geminiApiKey),
+      geminiAnalysisModel: str('geminiAnalysisModel', cur.geminiAnalysisModel),
+      openaiApiKey: str('openaiApiKey', cur.openaiApiKey),
+      openaiAnalysisModel: str('openaiAnalysisModel', cur.openaiAnalysisModel),
+      anthropicApiKey: str('anthropicApiKey', cur.anthropicApiKey),
+      anthropicAnalysisModel:
+          str('anthropicAnalysisModel', cur.anthropicAnalysisModel),
+      imageGenProvider: payload['imageGenProvider'] is String
+          ? ImageGenProvider.fromId(payload['imageGenProvider'] as String)
+          : cur.imageGenProvider,
+      geminiImageModel: str('geminiImageModel', cur.geminiImageModel),
+      falApiKey: str('falApiKey', cur.falApiKey),
+      fluxModel: str('fluxModel', cur.fluxModel),
+      businessName: str('businessName', cur.businessName),
+      businessPhone: str('businessPhone', cur.businessPhone),
+      businessEmail: str('businessEmail', cur.businessEmail),
+      businessCityNote: str('businessCityNote', cur.businessCityNote),
+      defaultJointType: payload['defaultJointType'] is String
+          ? FrameJointType.fromName(payload['defaultJointType'] as String)
+          : cur.defaultJointType,
+      defaultHingeGapMm: dbl('defaultHingeGapMm', cur.defaultHingeGapMm),
+      defaultCenterGapMm: dbl('defaultCenterGapMm', cur.defaultCenterGapMm),
+      defaultWeldingCostMode: payload['defaultWeldingCostMode'] is String
+          ? WeldingCostMode.fromName(payload['defaultWeldingCostMode'] as String)
+          : cur.defaultWeldingCostMode,
+      defaultWeldingPercent:
+          dbl('defaultWeldingPercent', cur.defaultWeldingPercent),
+      defaultWeldingFixedEur:
+          dbl('defaultWeldingFixedEur', cur.defaultWeldingFixedEur),
+      targetHourlyRateEur: dbl('targetHourlyRateEur', cur.targetHourlyRateEur),
+      defaultOverheadMode: payload['defaultOverheadMode'] is String
+          ? OverheadMode.fromName(payload['defaultOverheadMode'] as String)
+          : cur.defaultOverheadMode,
+      defaultOverheadPercent:
+          dbl('defaultOverheadPercent', cur.defaultOverheadPercent),
+      defaultOverheadPerHourEur:
+          dbl('defaultOverheadPerHourEur', cur.defaultOverheadPerHourEur),
+    );
+
+    await saveAllSettings(merged);
   }
 
   static Future<void> _saveOrRemove(

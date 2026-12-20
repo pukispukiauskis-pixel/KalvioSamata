@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -5,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/metals_catalog.dart';
 import '../models/metal_item.dart';
+import 'supabase_sync_service.dart';
 
 class MetalsStore extends ChangeNotifier {
   MetalsStore._();
@@ -118,6 +120,10 @@ class MetalsStore extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await _persist(prefs);
     notifyListeners();
+    unawaited(
+      SupabaseSyncService.instance
+          .recordLocalDocUpdated(SupabaseSyncService.docKeyMetals),
+    );
   }
 
   Future<void> upsertMetal(MetalItem item) async {
@@ -132,6 +138,10 @@ class MetalsStore extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await _persist(prefs);
     notifyListeners();
+    unawaited(
+      SupabaseSyncService.instance
+          .recordLocalDocUpdated(SupabaseSyncService.docKeyMetals),
+    );
   }
 
   Future<void> deleteMetal(String id) async {
@@ -140,6 +150,44 @@ class MetalsStore extends ChangeNotifier {
     if (MetalsCatalog.defaultIds.contains(id)) {
       _deletedDefaultIds.add(id);
     }
+    final prefs = await SharedPreferences.getInstance();
+    await _persist(prefs);
+    notifyListeners();
+    unawaited(
+      SupabaseSyncService.instance
+          .recordLocalDocUpdated(SupabaseSyncService.docKeyMetals),
+    );
+  }
+
+  Map<String, dynamic> exportForSync() {
+    return {
+      'basePricePerKg': _basePricePerKg,
+      'items': _items.map((item) => item.toJson()).toList(),
+      'deletedDefaultIds': _deletedDefaultIds.toList(),
+    };
+  }
+
+  Future<void> applyFromSync(Map<String, dynamic> payload) async {
+    final rawBase = (payload['basePricePerKg'] as num?)?.toDouble();
+    if (rawBase != null && rawBase >= 0) {
+      _basePricePerKg = rawBase;
+    }
+    final rawDeleted = payload['deletedDefaultIds'] as List<dynamic>?;
+    if (rawDeleted != null) {
+      _deletedDefaultIds = rawDeleted.map((e) => e.toString()).toSet();
+    }
+    final rawItems = payload['items'] as List<dynamic>?;
+    if (rawItems != null) {
+      final parsed = rawItems
+          .whereType<Map<String, dynamic>>()
+          .map(MetalItem.fromJson)
+          .where((item) => item.id.isNotEmpty && item.name.isNotEmpty)
+          .toList();
+      if (parsed.isNotEmpty) {
+        _items = parsed;
+      }
+    }
+    _isLoaded = true;
     final prefs = await SharedPreferences.getInstance();
     await _persist(prefs);
     notifyListeners();

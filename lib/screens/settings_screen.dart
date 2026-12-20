@@ -4,6 +4,7 @@ import '../models/cutting_plan.dart';
 import '../models/estimate.dart';
 import '../models/project_tracking.dart';
 import '../services/settings_service.dart';
+import '../services/supabase_sync_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
 import '../widgets/app_version_badge.dart';
@@ -313,6 +314,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
+                    // -------------------------------------------------------
+                    // 0 BLOKAS – Sinchronizacija (Debesis / Supabase + Google)
+                    // -------------------------------------------------------
+                    _CloudSyncCard(
+                      onSyncedSettingsReload: _loadSettings,
+                    ),
+                    const SizedBox(height: 16),
+
                     // -------------------------------------------------------
                     // 1 BLOKAS – DI Analizė ir Sąmata
                     // -------------------------------------------------------
@@ -1015,6 +1024,197 @@ class _ProviderSelectChip extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _CloudSyncCard extends StatelessWidget {
+  const _CloudSyncCard({
+    required this.onSyncedSettingsReload,
+  });
+
+  final Future<void> Function() onSyncedSettingsReload;
+
+  Color _statusColor(CloudSyncStatus status) => switch (status) {
+        CloudSyncStatus.synced => const Color(0xFF4ADE80),
+        CloudSyncStatus.syncing => AppColors.accent,
+        CloudSyncStatus.offline => const Color(0xFF94A3B8),
+        CloudSyncStatus.error => const Color(0xFFF87171),
+        CloudSyncStatus.signedOut => AppColors.textSecondary,
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<CloudSyncState>(
+      valueListenable: SupabaseSyncService.instance.stateNotifier,
+      builder: (context, syncState, _) {
+        final statusColor = _statusColor(syncState.status);
+        final isSyncing = syncState.status == CloudSyncStatus.syncing;
+
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const _BlockHeader(
+                  icon: Icons.cloud_sync_outlined,
+                  title: 'Sinchronizacija (Debesis)',
+                  subtitle:
+                      'Automatinis dviejų krypčių sinchronizavimas tarp telefono ir kompiuterio per Supabase',
+                ),
+                const SizedBox(height: 14),
+                if (!syncState.isSignedIn) ...[
+                  const Text(
+                    'Programėlė pilnai veikia ir neprisijungus. Prisijungus pirmą kartą, visi esami vietiniai duomenys išliks ir bus saugiai įkelti į debesį.',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.4,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      await SupabaseSyncService.instance.signInWithGoogle();
+                      if (SupabaseSyncService.instance.isSignedIn) {
+                        await onSyncedSettingsReload();
+                      }
+                    },
+                    icon: const Icon(Icons.login_rounded, size: 19),
+                    label: const Text('Prisijungti su Google'),
+                  ),
+                ] else ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.surfaceElevated,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: statusColor.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: statusColor.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(
+                            Icons.person_outline_rounded,
+                            color: statusColor,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                (syncState.userEmail ?? '').isNotEmpty
+                                    ? syncState.userEmail!
+                                    : 'Google paskyra',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                syncState.status.label,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: statusColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.icon(
+                          onPressed: isSyncing
+                              ? null
+                              : () async {
+                                  final ok = await SupabaseSyncService.instance
+                                      .syncNow();
+                                  if (ok) {
+                                    await onSyncedSettingsReload();
+                                  }
+                                },
+                          icon: isSyncing
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2.0,
+                                    color: Color(0xFF111317),
+                                  ),
+                                )
+                              : const Icon(Icons.sync_rounded, size: 18),
+                          label: const Text(
+                            'Sinchronizuoti dabar',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      OutlinedButton.icon(
+                        onPressed: isSyncing
+                            ? null
+                            : () async {
+                                await SupabaseSyncService.instance.signOut();
+                              },
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFFFCA5A5),
+                          side: const BorderSide(color: Color(0x66F87171)),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 12,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        icon: const Icon(Icons.logout_rounded, size: 17),
+                        label: const Text('Atsijungti'),
+                      ),
+                    ],
+                  ),
+                ],
+                if (syncState.lastError != null &&
+                    syncState.lastError!.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    syncState.lastError!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.35,
+                      color: syncState.status == CloudSyncStatus.offline
+                          ? const Color(0xFF94A3B8)
+                          : const Color(0xFFFCA5A5),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
