@@ -7,6 +7,7 @@ import '../services/settings_service.dart';
 import '../services/supabase_sync_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../utils/responsive.dart';
 import '../widgets/app_version_badge.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -311,9 +312,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               )
             : SingleChildScrollView(
                 padding: const EdgeInsets.fromLTRB(18, 14, 18, 28),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
+                child: DesktopCenteredBody(
+                  maxWidth: 900,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
                     // -------------------------------------------------------
                     // 0 BLOKAS – Sinchronizacija (Debesis / Supabase + Google)
                     // -------------------------------------------------------
@@ -910,6 +913,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ],
                 ),
+                ),
               ),
       ),
       bottomNavigationBar: _isLoading
@@ -924,10 +928,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               child: SafeArea(
                 top: false,
-                child: FilledButton.icon(
-                  onPressed: _saveSettings,
-                  icon: const Icon(Icons.save_rounded),
-                  label: const Text('Išsaugoti'),
+                child: DesktopCenteredBody(
+                  maxWidth: 900,
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: _saveSettings,
+                      icon: const Icon(Icons.save_rounded),
+                      label: const Text('Išsaugoti'),
+                    ),
+                  ),
                 ),
               ),
             ),

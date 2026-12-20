@@ -8,6 +8,7 @@ import '../services/estimate_storage.dart';
 import '../services/project_tracking_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../utils/responsive.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_tools_button.dart';
 import '../widgets/app_version_badge.dart';
@@ -219,231 +220,321 @@ class _SamataScreenState extends State<SamataScreen> {
   @override
   Widget build(BuildContext context) {
     final activeProject = _trackingStore.findActiveProject(_estimates);
+    final desktop = isDesktopLayout(context);
+    final screenW = MediaQuery.sizeOf(context).width;
+    final gridColumns = !desktop ? 1 : (screenW >= 1340 ? 3 : 2);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Kalvio Sąmata'),
-        actions: const [
-          AppToolsButton(),
-          AppSettingsButton(),
-          AppVersionBadge(),
+        actions: [
+          if (!desktop) const AppToolsButton(),
+          if (!desktop) const AppSettingsButton(),
+          if (!desktop) const AppVersionBadge(),
         ],
       ),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(20),
-          children: [
-            if (activeProject != null) ...[
-              _ActiveProjectQuickBar(
-                estimate: activeProject.estimate,
-                tracking: activeProject.tracking,
-                now: _now,
-                onTapOpen: () => _openPlanasVsFaktas(activeProject.estimate),
-                onToggleTimer: () =>
-                    _toggleActiveProjectTimer(activeProject.tracking),
-              ),
-              const SizedBox(height: 14),
-            ],
-            Container(
-              padding: const EdgeInsets.all(22),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppColors.border),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppColors.accentSoft,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: const Icon(
-                          Icons.calculate_rounded,
-                          color: AppColors.accent,
-                          size: 24,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Sąmatos skaičiuoklė',
-                              style: TextStyle(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.textPrimary,
-                                letterSpacing: -0.3,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              _estimates.isEmpty
-                                  ? 'Skaičiuokite metalą, cinkavimą ir darbus'
-                                  : 'Išsaugotų sąmatų: ${_estimates.length}',
-                              style: const TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      onPressed: () => _openEditor(),
-                      child: const Text('+ Nauja sąmata'),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () => _openCuttingPlan(),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.accent,
-                            side: const BorderSide(color: AppColors.accent),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 13,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          icon: const Icon(Icons.content_cut_rounded, size: 18),
-                          label: const Text(
-                            'Pjovimo žiniaraštis',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: FilledButton.icon(
-                          onPressed: () => _openPdfProposal(),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: const Color(0xFF0D2B4E),
-                            foregroundColor: const Color(0xFFF0F9FF),
-                            side: const BorderSide(color: Color(0xFF38BDF8)),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 13,
-                            ),
-                          ),
-                          icon: const Icon(
-                            Icons.picture_as_pdf_rounded,
-                            size: 18,
-                            color: Color(0xFF7DD3FC),
-                          ),
-                          label: const Text(
-                            'PDF pasiūlymas klientui',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-            if (_isLoading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 48),
-                child: Center(
-                  child: CircularProgressIndicator(color: AppColors.accent),
+        child: DesktopCenteredBody(
+          maxWidth: 1400,
+          child: ListView(
+            padding: EdgeInsets.all(desktop ? 24 : 20),
+            children: [
+              if (activeProject != null) ...[
+                _ActiveProjectQuickBar(
+                  estimate: activeProject.estimate,
+                  tracking: activeProject.tracking,
+                  now: _now,
+                  onTapOpen: () => _openPlanasVsFaktas(activeProject.estimate),
+                  onToggleTimer: () =>
+                      _toggleActiveProjectTimer(activeProject.tracking),
                 ),
-              )
-            else if (_estimates.isEmpty)
+                const SizedBox(height: 14),
+              ],
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 36,
-                ),
+                padding: const EdgeInsets.all(22),
                 decoration: BoxDecoration(
                   color: AppColors.surface,
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(color: AppColors.border),
                 ),
-                child: const Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Icon(
-                      Icons.receipt_long_outlined,
-                      size: 44,
-                      color: AppColors.textSecondary,
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: AppColors.accentSoft,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Icon(
+                            Icons.calculate_rounded,
+                            color: AppColors.accent,
+                            size: 24,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text(
+                                'Sąmatos skaičiuoklė',
+                                style: TextStyle(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.textPrimary,
+                                  letterSpacing: -0.3,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                _estimates.isEmpty
+                                    ? 'Skaičiuokite metalą, cinkavimą ir darbus'
+                                    : 'Išsaugotų sąmatų: ${_estimates.length}',
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
-                    SizedBox(height: 14),
-                    Text(
-                      'Kol kas nėra išsaugotų sąmatų',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: AppColors.textPrimary,
+                    const SizedBox(height: 18),
+                    if (desktop)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton(
+                              onPressed: () => _openEditor(),
+                              child: const Text('+ Nauja sąmata'),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => _openCuttingPlan(),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.accent,
+                                side: const BorderSide(color: AppColors.accent),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 16,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.content_cut_rounded,
+                                size: 18,
+                              ),
+                              label: const Text(
+                                'Pjovimo žiniaraštis',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: () => _openPdfProposal(),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF0D2B4E),
+                                foregroundColor: const Color(0xFFF0F9FF),
+                                side: const BorderSide(
+                                  color: Color(0xFF38BDF8),
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 16,
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.picture_as_pdf_rounded,
+                                size: 18,
+                                color: Color(0xFF7DD3FC),
+                              ),
+                              label: const Text(
+                                'PDF pasiūlymas klientui',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    else ...[
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: () => _openEditor(),
+                          child: const Text('+ Nauja sąmata'),
+                        ),
                       ),
-                    ),
-                    SizedBox(height: 6),
-                    Text(
-                      'Spauskite „+ Nauja sąmata“, kad sukurtumėte ir išsaugotumėte pirmąją sąmatą.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 14,
-                        color: AppColors.textSecondary,
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => _openCuttingPlan(),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.accent,
+                                side: const BorderSide(color: AppColors.accent),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 13,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.content_cut_rounded,
+                                size: 18,
+                              ),
+                              label: const Text(
+                                'Pjovimo žiniaraštis',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: () => _openPdfProposal(),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFF0D2B4E),
+                                foregroundColor: const Color(0xFFF0F9FF),
+                                side: const BorderSide(
+                                  color: Color(0xFF38BDF8),
+                                ),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 13,
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.picture_as_pdf_rounded,
+                                size: 18,
+                                color: Color(0xFF7DD3FC),
+                              ),
+                              label: const Text(
+                                'PDF pasiūlymas klientui',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
+                    ],
                   ],
                 ),
-              )
-            else ...[
-              const Padding(
-                padding: EdgeInsets.only(bottom: 12),
-                child: Text(
-                  'Išsaugotos sąmatos',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.textSecondary,
+              ),
+              const SizedBox(height: 20),
+              if (_isLoading)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 48),
+                  child: Center(
+                    child: CircularProgressIndicator(color: AppColors.accent),
+                  ),
+                )
+              else if (_estimates.isEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 24,
+                    vertical: 36,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: AppColors.border),
+                  ),
+                  child: const Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.receipt_long_outlined,
+                        size: 44,
+                        color: AppColors.textSecondary,
+                      ),
+                      SizedBox(height: 14),
+                      Text(
+                        'Kol kas nėra išsaugotų sąmatų',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      SizedBox(height: 6),
+                      Text(
+                        'Spauskite „+ Nauja sąmata“, kad sukurtumėte ir išsaugotumėte pirmąją sąmatą.',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else ...[
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    'Išsaugotos sąmatos',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.textSecondary,
+                    ),
                   ),
                 ),
-              ),
-              for (int i = 0; i < _estimates.length; i++) ...[
-                _EstimateCard(
-                  estimate: _estimates[i],
-                  tracking: _trackingStore.getForEstimate(_estimates[i].id),
-                  now: _now,
-                  onTap: () => _openEditor(estimate: _estimates[i]),
-                  onPlanVsFact: () => _openPlanasVsFaktas(_estimates[i]),
-                  onCuttingPlan: () => _openCuttingPlan(estimate: _estimates[i]),
-                  onPdfProposal: () => _openPdfProposal(estimate: _estimates[i]),
-                  onDelete: () => _confirmDelete(_estimates[i]),
+                ...buildResponsiveCardRows(
+                  columns: gridColumns,
+                  horizontalGap: 14,
+                  verticalGap: 14,
+                  items: [
+                    for (final est in _estimates)
+                      _EstimateCard(
+                        estimate: est,
+                        tracking: _trackingStore.getForEstimate(est.id),
+                        now: _now,
+                        onTap: () => _openEditor(estimate: est),
+                        onPlanVsFact: () => _openPlanasVsFaktas(est),
+                        onCuttingPlan: () => _openCuttingPlan(estimate: est),
+                        onPdfProposal: () => _openPdfProposal(estimate: est),
+                        onDelete: () => _confirmDelete(est),
+                      ),
+                  ],
                 ),
-                if (i < _estimates.length - 1) const SizedBox(height: 12),
               ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -551,7 +642,6 @@ class _ActiveProjectQuickBar extends StatelessWidget {
               ),
             ],
           ),
-        ),
       ),
     );
   }
@@ -596,12 +686,11 @@ class _EstimateCard extends StatelessWidget {
         ? rec.tier(now)
         : EarningsTier.unknown;
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
+    return DesktopHoverSurface(
+      borderRadius: 16,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -918,7 +1007,6 @@ class _EstimateCard extends StatelessWidget {
               ),
             ],
           ),
-        ),
       ),
     );
   }

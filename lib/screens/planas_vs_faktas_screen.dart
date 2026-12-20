@@ -9,6 +9,7 @@ import '../services/project_tracking_store.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../utils/responsive.dart';
 import '../widgets/app_version_badge.dart';
 
 class PlanasVsFaktasScreen extends StatefulWidget {
@@ -370,8 +371,10 @@ class _PlanasVsFaktasScreenState extends State<PlanasVsFaktasScreen> {
         actions: const [AppVersionBadge()],
       ),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
+        child: DesktopCenteredBody(
+          maxWidth: 900,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 28),
           children: [
             // ---------------------------------------------------------------
             // 1. PROJEKTO KORTELĖ VIRŠUJE
@@ -1042,6 +1045,7 @@ class _PlanasVsFaktasScreenState extends State<PlanasVsFaktasScreen> {
                 ],
               ),
           ],
+          ),
         ),
       ),
     );

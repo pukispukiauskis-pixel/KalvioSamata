@@ -11,6 +11,7 @@ import '../services/project_media_service.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../utils/responsive.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_tools_button.dart';
 import '../widgets/app_version_badge.dart';
@@ -598,186 +599,165 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('DI Dizaineris'),
-        actions: const [
-          AppToolsButton(compact: true),
-          AppSettingsButton(),
-          AppVersionBadge(),
-        ],
-      ),
-      body: SafeArea(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(18, 10, 18, 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // 1. Aktyvaus generatoriaus etiketė (paspaudus atidaro Nustatymus)
-              ValueListenableBuilder<AiSettings>(
-                valueListenable: SettingsService.settingsNotifier,
-                builder: (context, settings, _) {
-                  return Align(
-                    alignment: Alignment.centerLeft,
-                    child: InkWell(
-                      onTap: _openSettings,
-                      borderRadius: BorderRadius.circular(999),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 7,
-                        ),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: AppColors.accentSoft),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.auto_awesome_rounded,
-                              size: 14,
-                              color: AppColors.accent,
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                'Generatorius: ${settings.imageGenProvider.label}',
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppColors.textPrimary,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            const Icon(
-                              Icons.settings_outlined,
-                              size: 14,
-                              color: AppColors.accent,
-                            ),
-                          ],
+    final desktop = isDesktopLayout(context);
+
+    final generatorChip = ValueListenableBuilder<AiSettings>(
+      valueListenable: SettingsService.settingsNotifier,
+      builder: (context, settings, _) {
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: InkWell(
+              onTap: _openSettings,
+              borderRadius: BorderRadius.circular(999),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: AppColors.accentSoft),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 14,
+                      color: AppColors.accent,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        'Generatorius: ${settings.imageGenProvider.label}',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.textPrimary,
                         ),
                       ),
                     ),
-                  );
-                },
+                    const SizedBox(width: 4),
+                    const Icon(
+                      Icons.settings_outlined,
+                      size: 14,
+                      color: AppColors.accent,
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 14),
+            ),
+          ),
+        );
+      },
+    );
 
-              // 2. Parametrų kortelė (gaminys, matmenys, sudėtingumas, aprašymas, kiemo foto)
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const Text(
-                        'Gaminio tipas',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final type in DesignerProductType.values)
-                            _DesignerChoiceChip(
-                              label: type.label,
-                              selected: _productType == type,
-                              onTap: _isGenerating
-                                  ? null
-                                  : () => _selectProductType(type),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
+    final parametersCard = Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'Gaminio tipas',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final type in DesignerProductType.values)
+                  _DesignerChoiceChip(
+                    label: type.label,
+                    selected: _productType == type,
+                    onTap: _isGenerating
+                        ? null
+                        : () => _selectProductType(type),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
 
-                      // Plotis ir aukštis
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextField(
-                              controller: _widthController,
-                              enabled: !_isGenerating,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                decimal: true,
-                              ),
-                              decoration: const InputDecoration(
-                                labelText: 'Plotis (m)',
-                                hintText: '4,0',
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: TextField(
-                              controller: _heightController,
-                              enabled: !_isGenerating,
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                decimal: true,
-                              ),
-                              decoration: const InputDecoration(
-                                labelText: 'Aukštis (m)',
-                                hintText: '1,8',
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
+            // Plotis ir aukštis
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _widthController,
+                    enabled: !_isGenerating,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Plotis (m)',
+                      hintText: '4,0',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _heightController,
+                    enabled: !_isGenerating,
+                    keyboardType:
+                        const TextInputType.numberWithOptions(decimal: true),
+                    decoration: const InputDecoration(
+                      labelText: 'Aukštis (m)',
+                      hintText: '1,8',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
 
-                      // Sudėtingumo / biudžeto pasirinkimas (3 mygtukai)
-                      const Text(
-                        'Sudėtingumas / biudžetas',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          for (int i = 0;
-                              i < DesignComplexity.values.length;
-                              i++) ...[
-                            Expanded(
-                              child: _ComplexityButton(
-                                label: DesignComplexity.values[i].label,
-                                selected:
-                                    _complexity == DesignComplexity.values[i],
-                                onTap: _isGenerating
-                                    ? null
-                                    : () {
-                                        setState(() {
-                                          _complexity =
-                                              DesignComplexity.values[i];
-                                        });
-                                      },
-                              ),
-                            ),
-                            if (i < DesignComplexity.values.length - 1)
-                              const SizedBox(width: 8),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 16),
+            // Sudėtingumo / biudžeto pasirinkimas (3 mygtukai)
+            const Text(
+              'Sudėtingumas / biudžetas',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                for (int i = 0; i < DesignComplexity.values.length; i++) ...[
+                  Expanded(
+                    child: _ComplexityButton(
+                      label: DesignComplexity.values[i].label,
+                      selected: _complexity == DesignComplexity.values[i],
+                      onTap: _isGenerating
+                          ? null
+                          : () {
+                              setState(() {
+                                _complexity = DesignComplexity.values[i];
+                              });
+                            },
+                    ),
+                  ),
+                  if (i < DesignComplexity.values.length - 1)
+                    const SizedBox(width: 8),
+                ],
+              ],
+            ),
+            const SizedBox(height: 16),
 
-                      // Dizaino aprašymas
-                      TextField(
-                        controller: _descriptionController,
-                        enabled: !_isGenerating,
-                        minLines: 2,
-                        maxLines: 4,
+            // Dizaino aprašymas
+            TextField(
+              controller: _descriptionController,
+              enabled: !_isGenerating,
+              minLines: 2,
+              maxLines: 4,
                         textCapitalization: TextCapitalization.sentences,
                         decoration: const InputDecoration(
                           labelText: 'Dizaino aprašymas',
@@ -905,353 +885,450 @@ class _DiDizainerisScreenState extends State<DiDizainerisScreen> {
                     ],
                   ),
                 ),
+              );
+
+    final statusWidgets = <Widget>[
+      if (_isGenerating) ...[
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: AppColors.surface,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.accentSoft),
+          ),
+          child: const Row(
+            children: [
+              CircularProgressIndicator(
+                color: AppColors.accent,
+                strokeWidth: 2.8,
               ),
-
-              // Krovimo kortelė
-              if (_isGenerating) ...[
-                const SizedBox(height: 14),
-                Container(
-                  padding: const EdgeInsets.all(18),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: AppColors.accentSoft),
-                  ),
-                  child: const Row(
-                    children: [
-                      CircularProgressIndicator(
-                        color: AppColors.accent,
-                        strokeWidth: 2.8,
-                      ),
-                      SizedBox(width: 14),
-                      Expanded(
-                        child: Text(
-                          'DI kuria realistišką kalvystės dizaino vizualizaciją (JPEG)... Tai gali užtrukti 10–30 sekundžių.',
-                          style: TextStyle(
-                            fontSize: 13,
-                            height: 1.4,
-                            color: AppColors.textSecondary,
-                          ),
-                        ),
-                      ),
-                    ],
+              SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  'DI kuria realistišką kalvystės dizaino vizualizaciją (JPEG)... Tai gali užtrukti 10–30 sekundžių.',
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.4,
+                    color: AppColors.textSecondary,
                   ),
                 ),
-              ],
-
-              // Klaidos kortelė (su tiekėjo pavadinimu, HTTP kodu ir serverio tekstu)
-              if (_errorMessage != null) ...[
-                const SizedBox(height: 14),
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0x1FF87171),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: const Color(0x66F87171)),
+              ),
+            ],
+          ),
+        ),
+      ],
+      if (_errorMessage != null) ...[
+        const SizedBox(height: 14),
+        Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0x1FF87171),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: const Color(0x66F87171)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.error_outline_rounded,
+                    color: Color(0xFFF87171),
+                    size: 20,
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Icon(
-                            Icons.error_outline_rounded,
-                            color: Color(0xFFF87171),
-                            size: 20,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Text(
-                              _errorMessage!,
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                height: 1.45,
-                                color: AppColors.textPrimary,
-                              ),
-                            ),
-                          ),
-                        ],
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      _errorMessage!,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        height: 1.45,
+                        color: AppColors.textPrimary,
                       ),
-                      if (_showLocalBlueprintFallback &&
-                          _generatedImage != null) ...[
-                        const SizedBox(height: 10),
-                        FilledButton.icon(
-                          onPressed: _openLocalOfflineBlueprint,
-                          icon: const Icon(Icons.bolt_rounded, size: 18),
-                          label: const Text('Kurti nemokamą vietinį Blueprint'),
-                        ),
-                      ],
-                      if (_isAuthError) ...[
-                        const SizedBox(height: 10),
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton.icon(
-                            onPressed: _openSettings,
-                            icon: const Icon(Icons.settings_outlined, size: 17),
-                            label: const Text('Atidaryti nustatymus'),
-                          ),
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
+                ],
+              ),
+              if (_showLocalBlueprintFallback && _generatedImage != null) ...[
+                const SizedBox(height: 10),
+                FilledButton.icon(
+                  onPressed: _openLocalOfflineBlueprint,
+                  icon: const Icon(Icons.bolt_rounded, size: 18),
+                  label: const Text('Kurti nemokamą vietinį Blueprint'),
                 ),
               ],
-
-              // 3. Rezultato sekcija – sugeneruota JPEG nuotrauka pilnu pločiu + 3 mygtukai
-              if (_generatedImage != null) ...[
-                const SizedBox(height: 18),
-                Card(
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
-                        child: Row(
-                          children: [
-                            const Icon(
-                              Icons.image_rounded,
-                              size: 18,
-                              color: AppColors.accent,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  const Text(
-                                    'Sugeneruotas dizainas (JPEG)',
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w800,
-                                      color: AppColors.textPrimary,
-                                    ),
-                                  ),
-                                  Text(
-                                    '${_generatedImage!.provider.label} · ${_generatedImage!.modelName}',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 11.5,
-                                      color: AppColors.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            IconButton(
-                              onPressed: () =>
-                                  _openFullScreenZoom(_generatedImage!.jpegBytes),
-                              tooltip: 'Padidinti per visą ekraną',
-                              icon: const Icon(
-                                Icons.fullscreen_rounded,
-                                color: AppColors.accent,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-
-                      // Priartinama pilno pločio peržiūra
-                      Container(
-                        color: const Color(0xFF0A0D12),
-                        child: AspectRatio(
-                          aspectRatio: 4 / 3,
-                          child: Stack(
-                            children: [
-                              Positioned.fill(
-                                child: InteractiveViewer(
-                                  minScale: 1.0,
-                                  maxScale: 4.0,
-                                  child: Image.memory(
-                                    _generatedImage!.jpegBytes,
-                                    fit: BoxFit.contain,
-                                    width: double.infinity,
-                                  ),
-                                ),
-                              ),
-                              Positioned(
-                                bottom: 8,
-                                right: 8,
-                                child: IgnorePointer(
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xB3111317),
-                                      borderRadius: BorderRadius.circular(8),
-                                    ),
-                                    child: const Text(
-                                      'Priartinkite dviem pirštais',
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        color: AppColors.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-
-                      // 3 veiksmo mygtukai po nuotrauka
-                      Padding(
-                        padding: const EdgeInsets.all(14),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: OutlinedButton.icon(
-                                    onPressed: _isSaving ? null : _saveJpeg,
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: AppColors.textPrimary,
-                                      side: const BorderSide(
-                                        color: AppColors.border,
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 12,
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.download_rounded,
-                                      size: 18,
-                                      color: AppColors.accent,
-                                    ),
-                                    label: Text(
-                                      _isSaving
-                                          ? 'Saugoma...'
-                                          : 'Išsaugoti JPEG',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: OutlinedButton.icon(
-                                    onPressed: _isSharing ? null : _shareJpeg,
-                                    style: OutlinedButton.styleFrom(
-                                      foregroundColor: AppColors.textPrimary,
-                                      side: const BorderSide(
-                                        color: AppColors.border,
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 12,
-                                      ),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12),
-                                      ),
-                                    ),
-                                    icon: const Icon(
-                                      Icons.share_rounded,
-                                      size: 18,
-                                      color: AppColors.accent,
-                                    ),
-                                    label: Text(
-                                      _isSharing ? 'Ruošiama...' : 'Dalintis',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w700,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 10),
-                            if (_isExtracting2D)
-                              Container(
-                                padding: const EdgeInsets.all(14),
-                                decoration: BoxDecoration(
-                                  color: AppColors.surfaceElevated,
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: AppColors.accentSoft),
-                                ),
-                                child: const Row(
-                                  children: [
-                                    SizedBox(
-                                      width: 18,
-                                      height: 18,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2.3,
-                                        color: AppColors.accent,
-                                      ),
-                                    ),
-                                    SizedBox(width: 12),
-                                    Expanded(
-                                      child: Text(
-                                        'Kuriamas 1:1 techninis brėžinys...',
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                          color: AppColors.textPrimary,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              )
-                            else
-                              FilledButton.icon(
-                                onPressed: _createBlueprint1To1,
-                                icon: const Icon(
-                                  Icons.architecture_rounded,
-                                  size: 19,
-                                ),
-                                label:
-                                    const Text('Sukurti 1:1 Blueprint brėžinį'),
-                              ),
-                            const SizedBox(height: 10),
-                            OutlinedButton.icon(
-                              onPressed: _isExtracting2D ? null : _sendToDiFoto,
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: AppColors.accent,
-                                side: const BorderSide(color: AppColors.accent),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 14,
-                                ),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(14),
-                                ),
-                              ),
-                              icon: const Icon(Icons.calculate_rounded, size: 19),
-                              label: const Text(
-                                'Skaičiuoti kainą (DI Foto)',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+              if (_isAuthError) ...[
+                const SizedBox(height: 10),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: _openSettings,
+                    icon: const Icon(Icons.settings_outlined, size: 17),
+                    label: const Text('Atidaryti nustatymus'),
                   ),
                 ),
               ],
             ],
           ),
         ),
+      ],
+    ];
+
+    final Widget? resultCard = _generatedImage == null
+        ? null
+        : Card(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 12, 10),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.image_rounded,
+                        size: 18,
+                        color: AppColors.accent,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Sugeneruotas dizainas (JPEG)',
+                              style: TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                            Text(
+                              '${_generatedImage!.provider.label} · ${_generatedImage!.modelName}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      IconButton(
+                        onPressed: () =>
+                            _openFullScreenZoom(_generatedImage!.jpegBytes),
+                        tooltip: 'Padidinti per visą ekraną',
+                        icon: const Icon(
+                          Icons.fullscreen_rounded,
+                          color: AppColors.accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  color: const Color(0xFF0A0D12),
+                  child: AspectRatio(
+                    aspectRatio: 4 / 3,
+                    child: Stack(
+                      children: [
+                        Positioned.fill(
+                          child: InteractiveViewer(
+                            minScale: 1.0,
+                            maxScale: 4.0,
+                            child: Image.memory(
+                              _generatedImage!.jpegBytes,
+                              fit: BoxFit.contain,
+                              width: double.infinity,
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          bottom: 8,
+                          right: 8,
+                          child: IgnorePointer(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: const Color(0xB3111317),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                desktop
+                                    ? 'Priartinkite pelės ratuku'
+                                    : 'Priartinkite dviem pirštais',
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _isSaving ? null : _saveJpeg,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.textPrimary,
+                                side: const BorderSide(color: AppColors.border),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 12,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.download_rounded,
+                                size: 18,
+                                color: AppColors.accent,
+                              ),
+                              label: Text(
+                                _isSaving ? 'Saugoma...' : 'Išsaugoti JPEG',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _isSharing ? null : _shareJpeg,
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.textPrimary,
+                                side: const BorderSide(color: AppColors.border),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 12,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.share_rounded,
+                                size: 18,
+                                color: AppColors.accent,
+                              ),
+                              label: Text(
+                                _isSharing ? 'Ruošiama...' : 'Dalintis',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      if (_isExtracting2D)
+                        Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: AppColors.surfaceElevated,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: AppColors.accentSoft),
+                          ),
+                          child: const Row(
+                            children: [
+                              SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2.3,
+                                  color: AppColors.accent,
+                                ),
+                              ),
+                              SizedBox(width: 12),
+                              Expanded(
+                                child: Text(
+                                  'Kuriamas 1:1 techninis brėžinys...',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      else
+                        FilledButton.icon(
+                          onPressed: _createBlueprint1To1,
+                          icon: const Icon(
+                            Icons.architecture_rounded,
+                            size: 19,
+                          ),
+                          label:
+                              const Text('Sukurti 1:1 Blueprint brėžinį'),
+                        ),
+                      const SizedBox(height: 10),
+                      OutlinedButton.icon(
+                        onPressed: _isExtracting2D ? null : _sendToDiFoto,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppColors.accent,
+                          side: const BorderSide(color: AppColors.accent),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 14,
+                          ),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        icon: const Icon(Icons.calculate_rounded, size: 19),
+                        label: const Text(
+                          'Skaičiuoti kainą (DI Foto)',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          );
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('DI Dizaineris'),
+        actions: [
+          if (!desktop) const AppToolsButton(compact: true),
+          if (!desktop) const AppSettingsButton(),
+          if (!desktop) const AppVersionBadge(),
+        ],
+      ),
+      body: SafeArea(
+        child: desktop
+            ? Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(24),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 920),
+                          child: resultCard ??
+                              Container(
+                                height: 460,
+                                padding: const EdgeInsets.all(32),
+                                decoration: BoxDecoration(
+                                  color: AppColors.surface,
+                                  borderRadius: BorderRadius.circular(20),
+                                  border: Border.all(color: AppColors.border),
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.all(16),
+                                      decoration: BoxDecoration(
+                                        color: AppColors.accentSoft,
+                                        borderRadius: BorderRadius.circular(18),
+                                      ),
+                                      child: const Icon(
+                                        Icons.auto_awesome_rounded,
+                                        size: 38,
+                                        color: AppColors.accent,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 18),
+                                    const Text(
+                                      'DI kalvystės dizaino studija',
+                                      style: TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w800,
+                                        color: AppColors.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    const Text(
+                                      'Dešiniajame skydelyje pasirinkite gaminio tipą, matmenis bei aprašymą ir paspauskite „Generuoti dizainą (JPEG)“.',
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        height: 1.45,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
+                                    ...statusWidgets,
+                                  ],
+                                ),
+                              ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Container(
+                    key: const Key('di_dizaineris_desktop_panel'),
+                    width: 400,
+                    decoration: const BoxDecoration(
+                      color: AppColors.surface,
+                      border: Border(
+                        left: BorderSide(color: AppColors.border, width: 1),
+                      ),
+                    ),
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          generatorChip,
+                          const SizedBox(height: 14),
+                          parametersCard,
+                          if (resultCard != null) ...statusWidgets,
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            : SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(18, 10, 18, 28),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    generatorChip,
+                    const SizedBox(height: 14),
+                    parametersCard,
+                    ...statusWidgets,
+                    if (resultCard != null) ...[
+                      const SizedBox(height: 18),
+                      resultCard,
+                    ],
+                  ],
+                ),
+              ),
       ),
     );
   }

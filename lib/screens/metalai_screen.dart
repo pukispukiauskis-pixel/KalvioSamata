@@ -7,6 +7,7 @@ import '../services/metals_store.dart';
 import '../services/offcuts_store.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../utils/responsive.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_tools_button.dart';
 import '../widgets/app_version_badge.dart';
@@ -210,14 +211,17 @@ class _MetalaiScreenState extends State<MetalaiScreen>
   Widget build(BuildContext context) {
     final filtered = _filteredItems();
     final isCatalogTab = _tabController.index == 0;
+    final desktop = isDesktopLayout(context);
+    final screenW = MediaQuery.sizeOf(context).width;
+    final metalColumns = !desktop ? 1 : (screenW >= 1340 ? 3 : 2);
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Metalai'),
-        actions: const [
-          AppToolsButton(),
-          AppSettingsButton(),
-          AppVersionBadge(),
+        actions: [
+          if (!desktop) const AppToolsButton(),
+          if (!desktop) const AppSettingsButton(),
+          if (!desktop) const AppVersionBadge(),
         ],
         bottom: TabBar(
           controller: _tabController,
@@ -277,178 +281,266 @@ class _MetalaiScreenState extends State<MetalaiScreen>
           controller: _tabController,
           children: [
             // 1 skirtukas: Metalų kainynas
-            Column(
-              children: [
-                // Top controls: Base steel price card + Search + Category chips
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _BasePriceCard(
-                        basePricePerKg: _store.basePricePerKg,
-                        onEdit: _openBasePriceDialog,
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: _searchController,
-                        onChanged: (value) {
-                          setState(() {
-                            _searchQuery = value;
-                          });
-                        },
-                        decoration: InputDecoration(
-                          hintText: 'Ieškoti metalo ar detalės...',
-                          prefixIcon: const Icon(Icons.search_rounded),
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 12,
-                          ),
-                          suffixIcon: _searchQuery.isNotEmpty
-                              ? IconButton(
-                                  onPressed: () {
-                                    _searchController.clear();
+            DesktopCenteredBody(
+              maxWidth: 1400,
+              child: Column(
+                children: [
+                  // Top controls: Base steel price card + Search + Category chips
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                    child: desktop
+                        ? Row(
+                            children: [
+                              Expanded(
+                                flex: 5,
+                                child: _BasePriceCard(
+                                  basePricePerKg: _store.basePricePerKg,
+                                  onEdit: _openBasePriceDialog,
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Expanded(
+                                flex: 5,
+                                child: TextField(
+                                  controller: _searchController,
+                                  onChanged: (value) {
                                     setState(() {
-                                      _searchQuery = '';
+                                      _searchQuery = value;
                                     });
                                   },
-                                  icon:
-                                      const Icon(Icons.close_rounded, size: 18),
-                                )
-                              : null,
-                        ),
-                      ),
-                    ],
+                                  decoration: InputDecoration(
+                                    hintText: 'Ieškoti metalo ar detalės...',
+                                    prefixIcon: const Icon(Icons.search_rounded),
+                                    contentPadding: const EdgeInsets.symmetric(
+                                      horizontal: 14,
+                                      vertical: 18,
+                                    ),
+                                    suffixIcon: _searchQuery.isNotEmpty
+                                        ? IconButton(
+                                            onPressed: () {
+                                              _searchController.clear();
+                                              setState(() {
+                                                _searchQuery = '';
+                                              });
+                                            },
+                                            icon: const Icon(
+                                              Icons.close_rounded,
+                                              size: 18,
+                                            ),
+                                          )
+                                        : null,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              _BasePriceCard(
+                                basePricePerKg: _store.basePricePerKg,
+                                onEdit: _openBasePriceDialog,
+                              ),
+                              const SizedBox(height: 12),
+                              TextField(
+                                controller: _searchController,
+                                onChanged: (value) {
+                                  setState(() {
+                                    _searchQuery = value;
+                                  });
+                                },
+                                decoration: InputDecoration(
+                                  hintText: 'Ieškoti metalo ar detalės...',
+                                  prefixIcon: const Icon(Icons.search_rounded),
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 12,
+                                  ),
+                                  suffixIcon: _searchQuery.isNotEmpty
+                                      ? IconButton(
+                                          onPressed: () {
+                                            _searchController.clear();
+                                            setState(() {
+                                              _searchQuery = '';
+                                            });
+                                          },
+                                          icon: const Icon(
+                                            Icons.close_rounded,
+                                            size: 18,
+                                          ),
+                                        )
+                                      : null,
+                                ),
+                              ),
+                            ],
+                          ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  height: 40,
-                  child: ListView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    children: [
-                      _CategoryChip(
-                        label: 'Visi (${_store.items.length})',
-                        selected: _selectedCategory == null,
-                        onTap: () => setState(() => _selectedCategory = null),
-                      ),
-                      const SizedBox(width: 8),
-                      for (final category in MetalCategory.values) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 40,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      children: [
                         _CategoryChip(
-                          label: category.label,
-                          selected: _selectedCategory == category,
-                          onTap: () =>
-                              setState(() => _selectedCategory = category),
+                          label: 'Visi (${_store.items.length})',
+                          selected: _selectedCategory == null,
+                          onTap: () => setState(() => _selectedCategory = null),
                         ),
                         const SizedBox(width: 8),
+                        for (final category in MetalCategory.values) ...[
+                          _CategoryChip(
+                            label: category.label,
+                            selected: _selectedCategory == category,
+                            onTap: () =>
+                                setState(() => _selectedCategory = category),
+                          ),
+                          const SizedBox(width: 8),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                Expanded(
-                  child: filtered.isEmpty
-                      ? Center(
-                          child: Padding(
-                            padding: const EdgeInsets.all(24),
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(
-                                  Icons.search_off_rounded,
-                                  size: 42,
-                                  color: AppColors.textSecondary,
-                                ),
-                                const SizedBox(height: 12),
-                                const Text(
-                                  'Nerasta atitinkančių metalų',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w600,
-                                    color: AppColors.textPrimary,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                const Text(
-                                  'Pakeiskite paieškos frazę arba spauskite „+“, kad pridėtumėte naują įrašą.',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 13,
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? Center(
+                            child: Padding(
+                              padding: const EdgeInsets.all(24),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.search_off_rounded,
+                                    size: 42,
                                     color: AppColors.textSecondary,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(height: 12),
+                                  const Text(
+                                    'Nerasta atitinkančių metalų',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppColors.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  const Text(
+                                    'Pakeiskite paieškos frazę arba spauskite „+“, kad pridėtumėte naują įrašą.',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                        )
-                      : ListView.separated(
-                          padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
-                          itemCount: filtered.length,
-                          separatorBuilder: (context, index) =>
-                              const SizedBox(height: 10),
-                          itemBuilder: (context, index) {
-                            final metal = filtered[index];
-                            final unitPrice = _store.unitPriceOf(metal);
-                            final perKgPrice = _store.pricePerKgOf(metal);
+                          )
+                        : metalColumns > 1
+                            ? ListView(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  4,
+                                  16,
+                                  88,
+                                ),
+                                children: buildResponsiveCardRows(
+                                  columns: metalColumns,
+                                  horizontalGap: 12,
+                                  verticalGap: 12,
+                                  items: [
+                                    for (final metal in filtered)
+                                      _MetalCatalogCard(
+                                        metal: metal,
+                                        unitPrice: _store.unitPriceOf(metal),
+                                        pricePerKg:
+                                            _store.pricePerKgOf(metal),
+                                        onTap: () =>
+                                            _openMetalEditor(existing: metal),
+                                      ),
+                                  ],
+                                ),
+                              )
+                            : ListView.separated(
+                                padding: const EdgeInsets.fromLTRB(
+                                  16,
+                                  4,
+                                  16,
+                                  88,
+                                ),
+                                itemCount: filtered.length,
+                                separatorBuilder: (context, index) =>
+                                    const SizedBox(height: 10),
+                                itemBuilder: (context, index) {
+                                  final metal = filtered[index];
+                                  final unitPrice = _store.unitPriceOf(metal);
+                                  final perKgPrice = _store.pricePerKgOf(metal);
 
-                            return _MetalCatalogCard(
-                              metal: metal,
-                              unitPrice: unitPrice,
-                              pricePerKg: perKgPrice,
-                              onTap: () => _openMetalEditor(existing: metal),
-                            );
-                          },
-                        ),
-                ),
-              ],
+                                  return _MetalCatalogCard(
+                                    metal: metal,
+                                    unitPrice: unitPrice,
+                                    pricePerKg: perKgPrice,
+                                    onTap: () =>
+                                        _openMetalEditor(existing: metal),
+                                  );
+                                },
+                              ),
+                  ),
+                ],
+              ),
             ),
 
             // 2 skirtukas: Atraižų sandėliukas
-            _OffcutsWarehouseTab(
-              offcuts: _offcutsStore.items,
-              totalPieces: _offcutsStore.totalPieces,
-              totalMeters: _offcutsStore.totalMeters,
-              onAddOffcut: _openAddOffcutSheet,
-              onChangeQuantity: (item, nextQty) =>
-                  _offcutsStore.updateQuantity(item.id, nextQty),
-              onDelete: (item) async {
-                await _offcutsStore.removeOffcut(item.id);
-                if (!context.mounted) {
-                  return;
-                }
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      'Pašalinta iš sandėliuko: ${item.metalName} (${formatDecimal(item.lengthMeters)} m)',
+            DesktopCenteredBody(
+              maxWidth: 1100,
+              child: _OffcutsWarehouseTab(
+                offcuts: _offcutsStore.items,
+                totalPieces: _offcutsStore.totalPieces,
+                totalMeters: _offcutsStore.totalMeters,
+                onAddOffcut: _openAddOffcutSheet,
+                onChangeQuantity: (item, nextQty) =>
+                    _offcutsStore.updateQuantity(item.id, nextQty),
+                onDelete: (item) async {
+                  await _offcutsStore.removeOffcut(item.id);
+                  if (!context.mounted) {
+                    return;
+                  }
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        'Pašalinta iš sandėliuko: ${item.metalName} (${formatDecimal(item.lengthMeters)} m)',
+                      ),
+                      behavior: SnackBarBehavior.floating,
                     ),
-                    behavior: SnackBarBehavior.floating,
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
 
             // 3 skirtukas: Furnitūros komplektai
-            HardwareKitsTab(
-              kits: _kitsStore.kits,
-              onCreateKit: () => showHardwareKitEditorSheet(context: context),
-              onEditKit: (kit) => showHardwareKitEditorSheet(
-                context: context,
-                existing: kit,
+            DesktopCenteredBody(
+              maxWidth: 1100,
+              child: HardwareKitsTab(
+                kits: _kitsStore.kits,
+                onCreateKit: () => showHardwareKitEditorSheet(context: context),
+                onEditKit: (kit) => showHardwareKitEditorSheet(
+                  context: context,
+                  existing: kit,
+                ),
+                onDeleteKit: (kit) async {
+                  await _kitsStore.deleteKit(kit.id);
+                  if (!context.mounted) {
+                    return;
+                  }
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('Komplektas ištrintas: ${kit.name}'),
+                      behavior: SnackBarBehavior.floating,
+                    ),
+                  );
+                },
               ),
-              onDeleteKit: (kit) async {
-                await _kitsStore.deleteKit(kit.id);
-                if (!context.mounted) {
-                  return;
-                }
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('Komplektas ištrintas: ${kit.name}'),
-                    behavior: SnackBarBehavior.floating,
-                  ),
-                );
-              },
             ),
           ],
         ),
@@ -565,9 +657,11 @@ class _CategoryChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(20),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
@@ -589,6 +683,7 @@ class _CategoryChip extends StatelessWidget {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -613,12 +708,11 @@ class _MetalCatalogCard extends StatelessWidget {
     final hasCustomKg =
         !isFixed && metal.customPricePerKg != null;
 
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+    return DesktopHoverSurface(
+      borderRadius: 16,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
           child: Row(
             children: [
               Container(
@@ -704,7 +798,6 @@ class _MetalCatalogCard extends StatelessWidget {
             ],
           ),
         ),
-      ),
     );
   }
 }

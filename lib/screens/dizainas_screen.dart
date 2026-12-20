@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -17,6 +18,7 @@ import '../services/metals_store.dart';
 import '../services/project_media_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../utils/responsive.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_tools_button.dart';
 import '../widgets/app_version_badge.dart';
@@ -258,6 +260,32 @@ class _DizainasScreenState extends State<DizainasScreen> {
 
   void _resetView() {
     _transformationController.value = Matrix4.identity();
+  }
+
+  /// Smooth cursor-centered mouse wheel zoom for Desktop / Web CAD drafting.
+  void _handleCanvasPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || _dragMode != _CanvasDragMode.none) {
+      return;
+    }
+    final zoomDelta = event.scrollDelta.dy > 0 ? 0.90 : 1.11;
+    final current = _transformationController.value;
+    final currentScale = current.getMaxScaleOnAxis();
+    final targetScale = (currentScale * zoomDelta).clamp(0.6, 5.0);
+    final factor = targetScale / currentScale;
+    if ((factor - 1.0).abs() < 1e-4) {
+      return;
+    }
+    final focal = event.localPosition;
+    final tx = current.storage[12];
+    final ty = current.storage[13];
+    final nextTx = focal.dx - (focal.dx - tx) * factor;
+    final nextTy = focal.dy - (focal.dy - ty) * factor;
+    final next = Matrix4.identity();
+    next.storage[0] = targetScale;
+    next.storage[5] = targetScale;
+    next.storage[12] = nextTx;
+    next.storage[13] = nextTy;
+    _transformationController.value = next;
   }
 
   void _clearSelection() {
@@ -1842,6 +1870,355 @@ class _DizainasScreenState extends State<DizainasScreen> {
     return null;
   }
 
+  Widget _buildDimensionControlsCard() {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Text(
+                'Rėmo viršaus forma',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+              Text(
+                _config.hasCustomTopBends
+                    ? 'Laisva kreivė (${_config.topControlPoints.length} tšk.)'
+                    : 'Tempkite viršų arba 2× bakstelėkite',
+                style: const TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.accent,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              for (int i = 0; i < TopShape.values.length; i++) ...[
+                Expanded(
+                  child: _ShapeOptionButton(
+                    label: TopShape.values[i].label,
+                    selected: !_config.hasCustomTopBends &&
+                        _config.topShape == TopShape.values[i],
+                    onTap: () {
+                      setState(() {
+                        _config = _config.copyWith(
+                          topShape: TopShape.values[i],
+                          topControlPoints: const [],
+                        );
+                        _activeTopControlPointId = null;
+                      });
+                    },
+                  ),
+                ),
+                if (i < TopShape.values.length - 1) const SizedBox(width: 6),
+              ],
+            ],
+          ),
+          const SizedBox(height: 10),
+          _DimensionSliderRow(
+            label: _config.template.isSlidingGate
+                ? 'Pravažiavimo plotis (m)'
+                : 'Plotis (m)',
+            valueText: '${formatDecimal(_config.widthMeters)} m',
+            value: _config.widthMeters,
+            min: DesignConfig.minWidthMeters,
+            max: DesignConfig.maxWidthMeters,
+            divisions: 108,
+            onChanged: _updateWidth,
+            onDecrement: () => _updateWidth(_config.widthMeters - 0.1),
+            onIncrement: () => _updateWidth(_config.widthMeters + 0.1),
+            onValueTap: () => _openExactNumberDialog(
+              title: _config.template.isSlidingGate
+                  ? 'Pravažiavimo plotis'
+                  : 'Plotis',
+              unitLabel: 'm',
+              currentValue: _config.widthMeters,
+              minValue: DesignConfig.minWidthMeters,
+              maxValue: DesignConfig.maxWidthMeters,
+              onSubmitted: _updateWidth,
+            ),
+          ),
+          if (_config.template.isSlidingGate)
+            _DimensionSliderRow(
+              label: 'Atsvaros uodega (m)',
+              valueText: '${formatDecimal(_config.tailLengthMeters)} m',
+              value: _config.tailLengthMeters,
+              min: DesignConfig.minTailLengthMeters,
+              max: DesignConfig.maxTailLengthMeters,
+              divisions: 44,
+              onChanged: _updateTailLength,
+              onDecrement: () =>
+                  _updateTailLength(_config.tailLengthMeters - 0.1),
+              onIncrement: () =>
+                  _updateTailLength(_config.tailLengthMeters + 0.1),
+              onValueTap: () => _openExactNumberDialog(
+                title: 'Atsvaros uodega',
+                unitLabel: 'm',
+                currentValue: _config.tailLengthMeters,
+                minValue: DesignConfig.minTailLengthMeters,
+                maxValue: DesignConfig.maxTailLengthMeters,
+                onSubmitted: _updateTailLength,
+              ),
+            ),
+          _DimensionSliderRow(
+            label: 'Aukštis (m)',
+            valueText: '${formatDecimal(_config.heightMeters)} m',
+            value: _config.heightMeters,
+            min: DesignConfig.minHeightMeters,
+            max: DesignConfig.maxHeightMeters,
+            divisions: 38,
+            onChanged: _updateHeight,
+            onDecrement: () => _updateHeight(_config.heightMeters - 0.1),
+            onIncrement: () => _updateHeight(_config.heightMeters + 0.1),
+            onValueTap: () => _openExactNumberDialog(
+              title: 'Aukštis',
+              unitLabel: 'm',
+              currentValue: _config.heightMeters,
+              minValue: DesignConfig.minHeightMeters,
+              maxValue: DesignConfig.maxHeightMeters,
+              onSubmitted: _updateHeight,
+            ),
+          ),
+          _DimensionSliderRow(
+            label: 'Tarpas tarp strypų (cm)',
+            valueText: '${formatCompactNumber(_config.barSpacingCm)} cm',
+            value: _config.barSpacingCm,
+            min: DesignConfig.minSpacingCm,
+            max: DesignConfig.maxSpacingCm,
+            divisions: 24,
+            onChanged: _updateSpacing,
+            onDecrement: () => _updateSpacing(_config.barSpacingCm - 1.0),
+            onIncrement: () => _updateSpacing(_config.barSpacingCm + 1.0),
+            onValueTap: () => _openExactNumberDialog(
+              title: 'Tarpas tarp strypų',
+              unitLabel: 'cm',
+              currentValue: _config.barSpacingCm,
+              minValue: DesignConfig.minSpacingCm,
+              maxValue: DesignConfig.maxSpacingCm,
+              onSubmitted: _updateSpacing,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSummaryBarCard({
+    required DesignSummary summary,
+    required bool isBlank,
+    required double placedMeters,
+  }) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.accentSoft, width: 1.4),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (isBlank)
+            Row(
+              children: [
+                Expanded(
+                  child: _SummaryMetric(
+                    label: 'Metalai',
+                    value: '${_placedMetals.length} det.',
+                  ),
+                ),
+                const _SummaryDivider(),
+                Expanded(
+                  child: _SummaryMetric(
+                    label: 'Bendras ilgis',
+                    value: '${formatDecimal(placedMeters)} m',
+                  ),
+                ),
+                const _SummaryDivider(),
+                Expanded(
+                  child: _SummaryMetric(
+                    label: 'Ornamentai',
+                    value: '${_ornaments.length} vnt.',
+                    highlight: true,
+                  ),
+                ),
+              ],
+            )
+          else
+            Row(
+              children: [
+                Expanded(
+                  child: _SummaryMetric(
+                    label: 'Rėmo vamzdis',
+                    value:
+                        '${formatDecimal(summary.frameLengthMeters + summary.underArchStripLengthMeters + placedMeters)} m',
+                  ),
+                ),
+                const _SummaryDivider(),
+                Expanded(
+                  child: _SummaryMetric(
+                    label: 'Strypai',
+                    value: '${summary.verticalBarCount} vnt.',
+                  ),
+                ),
+                const _SummaryDivider(),
+                Expanded(
+                  child: _SummaryMetric(
+                    label: 'Strypų ilgis',
+                    value:
+                        '${formatDecimal(summary.verticalBarsTotalLengthMeters)} m',
+                  ),
+                ),
+                const _SummaryDivider(),
+                Expanded(
+                  child: _SummaryMetric(
+                    label: 'Ornamentai',
+                    value: '${_ornaments.length} vnt.',
+                    highlight: true,
+                  ),
+                ),
+              ],
+            ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 38,
+            child: FilledButton.icon(
+              onPressed: () => _transferToEstimate(summary),
+              style: FilledButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                textStyle: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              icon: const Icon(Icons.calculate_rounded, size: 18),
+              label: const Text('Į sąmatą'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInteractiveCanvasWidget({
+    required DesignSummary summary,
+    required bool isBlank,
+    required bool isDraggingItem,
+  }) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        decoration: BoxDecoration(
+          color: _viewMode == DesignCanvasViewMode.blueprint
+              ? DesignCanvasPainter.blueprintBackground
+              : DesignCanvasPainter.workshopBackground,
+          border: Border.all(
+            color: _viewMode == DesignCanvasViewMode.blueprint
+                ? const Color(0xFF38BDF8)
+                : AppColors.border,
+          ),
+          borderRadius: BorderRadius.circular(18),
+        ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final canvasSize = Size(
+              constraints.maxWidth,
+              constraints.maxHeight,
+            );
+            return MouseRegion(
+              cursor: isDraggingItem
+                  ? SystemMouseCursors.grabbing
+                  : SystemMouseCursors.grab,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: Listener(
+                      behavior: HitTestBehavior.translucent,
+                      onPointerSignal: _handleCanvasPointerSignal,
+                      onPointerDown: (e) =>
+                          _handlePointerDown(e, canvasSize, summary),
+                      onPointerMove: (e) => _handlePointerMove(e, canvasSize),
+                      onPointerUp: _handlePointerUp,
+                      onPointerCancel: _handlePointerUp,
+                      child: InteractiveViewer(
+                        transformationController: _transformationController,
+                        panEnabled: !isDraggingItem,
+                        scaleEnabled: !isDraggingItem,
+                        minScale: 0.6,
+                        maxScale: 5.0,
+                        boundaryMargin: const EdgeInsets.all(220),
+                        child: CustomPaint(
+                          painter: DesignCanvasPainter(
+                            config: _config,
+                            summary: summary,
+                            placedMetals: _placedMetals,
+                            selectedMetalId: _selectedMetalId,
+                            ornaments: _ornaments,
+                            selectedOrnamentId: _selectedOrnamentId,
+                            selectedTemplatePart: _selectedTemplatePart,
+                            selectedBarIndex: _selectedBarIndex,
+                            activeTopControlPointId: _activeTopControlPointId,
+                            isDraggingArch:
+                                _dragMode == _CanvasDragMode.archHandle ||
+                                    _dragMode ==
+                                        _CanvasDragMode.topControlPoint,
+                            isDraggingUnderArchStrip:
+                                _dragMode == _CanvasDragMode.dragUnderArchStrip,
+                            isSnappedAxis: _isSnappedAxis,
+                            viewMode: _viewMode,
+                            tracingImage: _tracingImage,
+                            showTracingImage: _showTracingImage,
+                            tracingOpacity: _tracingOpacity,
+                          ),
+                          child: const SizedBox.expand(),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (isBlank && _placedMetals.isEmpty && _ornaments.isEmpty)
+                    const Center(
+                      child: IgnorePointer(
+                        child: Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Text(
+                            'Tuščias lapas\nSpauskite „+ Metalas“ arba „+ Ornamentai“, kad pradėtumėte dėlioti savo gaminį.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              height: 1.5,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final summary = _config.calculateSummary();
@@ -1849,6 +2226,313 @@ class _DizainasScreenState extends State<DizainasScreen> {
     final isDraggingItem = _dragMode != _CanvasDragMode.none;
     final selectionCard = _buildSelectionInfoCard(summary);
     final placedMeters = _placedMetalsTotalLength;
+    final desktop = isDesktopLayout(context);
+
+    final templateRow = SizedBox(
+      height: 42,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+        children: [
+          for (final template in DesignTemplate.values) ...[
+            _TemplateChip(
+              label: template.label,
+              selected: _config.template == template,
+              onTap: () => _selectTemplate(template),
+            ),
+            const SizedBox(width: 8),
+          ],
+        ],
+      ),
+    );
+
+    final toolBarRow = SizedBox(
+      height: 36,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 14),
+        children: [
+          if (_importedCadBytes != null) ...[
+            _CanvasToolButton(
+              icon: Icons.architecture_rounded,
+              label: '2D CAD brėžinys',
+              primary: true,
+              onTap: () {
+                setState(() {
+                  _showImportedCadView = true;
+                });
+                _resetView();
+              },
+            ),
+            const SizedBox(width: 6),
+          ],
+          _ViewModeTogglePill(
+            viewMode: _viewMode,
+            onChanged: (nextMode) {
+              setState(() {
+                _viewMode = nextMode;
+              });
+            },
+          ),
+          const SizedBox(width: 6),
+          _CanvasToolButton(
+            icon: Icons.straighten_rounded,
+            label: '+ Metalas',
+            primary: true,
+            onTap: _openAddMetalSheet,
+          ),
+          const SizedBox(width: 6),
+          _CanvasToolButton(
+            icon: Icons.auto_awesome_rounded,
+            label: '+ Ornamentai',
+            primary: true,
+            onTap: _openOrnamentCatalog,
+          ),
+          if (!isBlank) ...[
+            const SizedBox(width: 6),
+            _CanvasToolButton(
+              icon: _config.hasUnderArchStrip
+                  ? Icons.check_circle_outline_rounded
+                  : Icons.waves_rounded,
+              label: '+ Juosta po arka',
+              primary: false,
+              highlighted: _config.hasUnderArchStrip,
+              onTap: _addOrSelectUnderArchStrip,
+            ),
+          ],
+          const SizedBox(width: 6),
+          _CanvasToolButton(
+            icon: Icons.layers_outlined,
+            label: '+ Kalkė iš galerijos',
+            primary: false,
+            highlighted: _tracingImage != null,
+            onTap: _pickTracingImageFromGallery,
+          ),
+          if (!isBlank) ...[
+            if (_config.isTopCurved) ...[
+              const SizedBox(width: 6),
+              _CanvasToolButton(
+                icon: Icons.horizontal_rule_rounded,
+                label: 'Ištiesinti',
+                primary: false,
+                onTap: _straightenTopRail,
+              ),
+            ],
+            if (!desktop) ...[
+              const SizedBox(width: 6),
+              _CanvasToolButton(
+                icon: _controlsExpanded
+                    ? Icons.fullscreen_rounded
+                    : Icons.tune_rounded,
+                label: _controlsExpanded ? 'Drobė' : 'Valdikliai',
+                primary: false,
+                onTap: () {
+                  setState(() {
+                    _controlsExpanded = !_controlsExpanded;
+                  });
+                },
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+
+    final tracingControlBar = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Container(
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(
+            color: _showTracingImage ? AppColors.accentSoft : AppColors.border,
+          ),
+        ),
+        child: Row(
+          children: [
+            IconButton(
+              onPressed: () {
+                setState(() {
+                  _showTracingImage = !_showTracingImage;
+                });
+              },
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+              tooltip: _showTracingImage ? 'Slėpti kalkę' : 'Rodyti kalkę',
+              icon: Icon(
+                _showTracingImage
+                    ? Icons.visibility_rounded
+                    : Icons.visibility_off_outlined,
+                size: 18,
+                color: _showTracingImage
+                    ? AppColors.accent
+                    : AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(width: 4),
+            const Text(
+              'Kalkė',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: AppColors.textPrimary,
+              ),
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 2.5,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 6.5,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 13.0,
+                  ),
+                  activeTrackColor: AppColors.accent,
+                  inactiveTrackColor: AppColors.border,
+                  thumbColor: AppColors.accent,
+                ),
+                child: Slider(
+                  value: _tracingOpacity.clamp(0.10, 0.80),
+                  min: 0.10,
+                  max: 0.80,
+                  divisions: 14,
+                  onChanged: _showTracingImage
+                      ? (v) {
+                          setState(() {
+                            _tracingOpacity = v;
+                          });
+                        }
+                      : null,
+                ),
+              ),
+            ),
+            Text(
+              '${(_tracingOpacity * 100).round()}%',
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+                color: AppColors.accent,
+              ),
+            ),
+            const SizedBox(width: 2),
+            IconButton(
+              onPressed: _clearTracingImage,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              tooltip: 'Pašalinti kalkę',
+              icon: const Icon(
+                Icons.close_rounded,
+                size: 16,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final importedCadHeader = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: AppColors.surface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppColors.accent, width: 1.2),
+        ),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.architecture_rounded,
+              size: 18,
+              color: AppColors.accent,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '2D CAD brėžinys · ${_importedCadTitle ?? _config.template.label}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w800,
+                      color: AppColors.textPrimary,
+                    ),
+                  ),
+                  Text(
+                    '${(_config.widthMeters * 1000).round()} × ${(_config.heightMeters * 1000).round()} mm · Paruošta PDF pasiūlymui',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 6),
+            _CanvasToolButton(
+              icon: Icons.edit_outlined,
+              label: '2D redaktorius',
+              primary: false,
+              onTap: () {
+                setState(() {
+                  _showImportedCadView = false;
+                });
+              },
+            ),
+            const SizedBox(width: 4),
+            IconButton(
+              onPressed: _clearImportedCad,
+              tooltip: 'Pašalinti 2D CAD',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              icon: const Icon(
+                Icons.close_rounded,
+                size: 18,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final importedCadCanvas = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFFFFFFFF),
+            border: Border.all(color: const Color(0xFF94A3B8), width: 1.3),
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Listener(
+            onPointerSignal: _handleCanvasPointerSignal,
+            child: InteractiveViewer(
+              transformationController: _transformationController,
+              minScale: 0.8,
+              maxScale: 5.0,
+              child: Center(
+                child: Image.memory(
+                  _importedCadBytes!,
+                  width: double.infinity,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.medium,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
 
     return Scaffold(
       appBar: AppBar(
@@ -1859,729 +2543,186 @@ class _DizainasScreenState extends State<DizainasScreen> {
             tooltip: 'Centruoti brėžinį',
             icon: const Icon(Icons.center_focus_strong_outlined),
           ),
-          const AppToolsButton(compact: true),
-          const AppSettingsButton(),
-          const AppVersionBadge(),
+          if (!desktop) const AppToolsButton(compact: true),
+          if (!desktop) const AppSettingsButton(),
+          if (!desktop) const AppVersionBadge(),
         ],
       ),
       body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // 1. Gaminio šablonų pasirinkimas viršuje
-            SizedBox(
-              height: 42,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3),
+        child: desktop
+            // ---------------------------------------------------------------
+            // DESKTOP (>= 900px): Full-height Canvas left + Side Panel right
+            // ---------------------------------------------------------------
+            ? Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final template in DesignTemplate.values) ...[
-                    _TemplateChip(
-                      label: template.label,
-                      selected: _config.template == template,
-                      onTap: () => _selectTemplate(template),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 5),
-
-            // 2. Įrankių juosta: Dirbtuvė/Blueprint, + Metalas, + Ornamentai, + Juosta po arka, + Kalkė, Ištiesinti, Drobė
-            if (!_showImportedCadView)
-              SizedBox(
-                height: 36,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  children: [
-                    if (_importedCadBytes != null) ...[
-                      _CanvasToolButton(
-                        icon: Icons.architecture_rounded,
-                        label: '2D CAD brėžinys',
-                        primary: true,
-                        onTap: () {
-                          setState(() {
-                            _showImportedCadView = true;
-                          });
-                          _resetView();
-                        },
-                      ),
-                      const SizedBox(width: 6),
-                    ],
-                    _ViewModeTogglePill(
-                      viewMode: _viewMode,
-                      onChanged: (nextMode) {
-                        setState(() {
-                          _viewMode = nextMode;
-                        });
-                      },
-                    ),
-                    const SizedBox(width: 6),
-                    _CanvasToolButton(
-                      icon: Icons.straighten_rounded,
-                      label: '+ Metalas',
-                      primary: true,
-                      onTap: _openAddMetalSheet,
-                    ),
-                    const SizedBox(width: 6),
-                    _CanvasToolButton(
-                      icon: Icons.auto_awesome_rounded,
-                      label: '+ Ornamentai',
-                      primary: true,
-                      onTap: _openOrnamentCatalog,
-                    ),
-                    if (!isBlank) ...[
-                      const SizedBox(width: 6),
-                      _CanvasToolButton(
-                        icon: _config.hasUnderArchStrip
-                            ? Icons.check_circle_outline_rounded
-                            : Icons.waves_rounded,
-                        label: '+ Juosta po arka',
-                        primary: false,
-                        highlighted: _config.hasUnderArchStrip,
-                        onTap: _addOrSelectUnderArchStrip,
-                      ),
-                    ],
-                    const SizedBox(width: 6),
-                    _CanvasToolButton(
-                      icon: Icons.layers_outlined,
-                      label: '+ Kalkė iš galerijos',
-                      primary: false,
-                      highlighted: _tracingImage != null,
-                      onTap: _pickTracingImageFromGallery,
-                    ),
-                    if (!isBlank) ...[
-                      if (_config.isTopCurved) ...[
-                        const SizedBox(width: 6),
-                        _CanvasToolButton(
-                          icon: Icons.horizontal_rule_rounded,
-                          label: 'Ištiesinti',
-                          primary: false,
-                          onTap: _straightenTopRail,
-                        ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        templateRow,
+                        const SizedBox(height: 6),
+                        if (!_showImportedCadView) toolBarRow,
+                        if (_showImportedCadView && _importedCadBytes != null) ...[
+                          importedCadHeader,
+                          const SizedBox(height: 8),
+                          Expanded(child: importedCadCanvas),
+                          const SizedBox(height: 12),
+                        ] else ...[
+                          if (_tracingImage != null) ...[
+                            const SizedBox(height: 6),
+                            tracingControlBar,
+                          ],
+                          const SizedBox(height: 8),
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                              child: _buildInteractiveCanvasWidget(
+                                summary: summary,
+                                isBlank: isBlank,
+                                isDraggingItem: isDraggingItem,
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
-                      const SizedBox(width: 6),
-                      _CanvasToolButton(
-                        icon: _controlsExpanded
-                            ? Icons.fullscreen_rounded
-                            : Icons.tune_rounded,
-                        label: _controlsExpanded ? 'Drobė' : 'Valdikliai',
-                        primary: false,
-                        onTap: () {
-                          setState(() {
-                            _controlsExpanded = !_controlsExpanded;
-                          });
-                        },
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-
-            // 2a. Importuoto 1:1 2D CAD techninio brėžinio peržiūra (iš DI Foto / DI Dizainerio)
-            if (_showImportedCadView && _importedCadBytes != null) ...[
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.accent, width: 1.2),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.architecture_rounded,
-                        size: 18,
-                        color: AppColors.accent,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '2D CAD brėžinys · ${_importedCadTitle ?? _config.template.label}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w800,
-                                color: AppColors.textPrimary,
-                              ),
-                            ),
-                            Text(
-                              '${(_config.widthMeters * 1000).round()} × ${(_config.heightMeters * 1000).round()} mm · Paruošta PDF pasiūlymui',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      _CanvasToolButton(
-                        icon: Icons.edit_outlined,
-                        label: '2D redaktorius',
-                        primary: false,
-                        onTap: () {
-                          setState(() {
-                            _showImportedCadView = false;
-                          });
-                        },
-                      ),
-                      const SizedBox(width: 4),
-                      IconButton(
-                        onPressed: _clearImportedCad,
-                        tooltip: 'Pašalinti 2D CAD',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 28,
-                          minHeight: 28,
-                        ),
-                        icon: const Icon(
-                          Icons.close_rounded,
-                          size: 18,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(18),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFFFFFFF),
-                        border: Border.all(
-                          color: const Color(0xFF94A3B8),
-                          width: 1.3,
-                        ),
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: InteractiveViewer(
-                        transformationController: _transformationController,
-                        minScale: 0.8,
-                        maxScale: 5.0,
-                        child: Center(
-                          child: Image.memory(
-                            _importedCadBytes!,
-                            width: double.infinity,
-                            fit: BoxFit.contain,
-                            filterQuality: FilterQuality.medium,
-                          ),
-                        ),
-                      ),
                     ),
                   ),
-                ),
-              ),
-              const SizedBox(height: 8),
-            ],
-
-            // 2b. Kalkės (fono nuotraukos) valdymo juostelė
-            if (!_showImportedCadView && _tracingImage != null) ...[
-              const SizedBox(height: 5),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: Container(
-                  height: 36,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(
-                      color: _showTracingImage
-                          ? AppColors.accentSoft
-                          : AppColors.border,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        onPressed: () {
-                          setState(() {
-                            _showTracingImage = !_showTracingImage;
-                          });
-                        },
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 30,
-                          minHeight: 30,
-                        ),
-                        tooltip: _showTracingImage
-                            ? 'Slėpti kalkę'
-                            : 'Rodyti kalkę',
-                        icon: Icon(
-                          _showTracingImage
-                              ? Icons.visibility_rounded
-                              : Icons.visibility_off_outlined,
-                          size: 18,
-                          color: _showTracingImage
-                              ? AppColors.accent
-                              : AppColors.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      const Text(
-                        'Kalkė',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                      Expanded(
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: 2.5,
-                            thumbShape: const RoundSliderThumbShape(
-                              enabledThumbRadius: 6.5,
-                            ),
-                            overlayShape: const RoundSliderOverlayShape(
-                              overlayRadius: 13.0,
-                            ),
-                            activeTrackColor: AppColors.accent,
-                            inactiveTrackColor: AppColors.border,
-                            thumbColor: AppColors.accent,
-                          ),
-                          child: Slider(
-                            value: _tracingOpacity.clamp(0.10, 0.80),
-                            min: 0.10,
-                            max: 0.80,
-                            divisions: 14,
-                            onChanged: _showTracingImage
-                                ? (v) {
-                                    setState(() {
-                                      _tracingOpacity = v;
-                                    });
-                                  }
-                                : null,
-                          ),
-                        ),
-                      ),
-                      Text(
-                        '${(_tracingOpacity * 100).round()}%',
-                        style: const TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w800,
-                          color: AppColors.accent,
-                        ),
-                      ),
-                      const SizedBox(width: 2),
-                      IconButton(
-                        onPressed: _clearTracingImage,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 28,
-                          minHeight: 28,
-                        ),
-                        tooltip: 'Pašalinti kalkę',
-                        icon: const Icon(
-                          Icons.close_rounded,
-                          size: 16,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(height: 6),
-
-            // 3. Interaktyvi 2D drobė (Canvas)
-            if (!_showImportedCadView)
-              Expanded(
-                flex: (_controlsExpanded && !isBlank) ? 12 : 22,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(18),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: _viewMode == DesignCanvasViewMode.blueprint
-                          ? DesignCanvasPainter.blueprintBackground
-                          : DesignCanvasPainter.workshopBackground,
-                      border: Border.all(
-                        color: _viewMode == DesignCanvasViewMode.blueprint
-                            ? const Color(0xFF38BDF8)
-                            : AppColors.border,
-                      ),
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final canvasSize = Size(
-                          constraints.maxWidth,
-                          constraints.maxHeight,
-                        );
-                        return Stack(
-                          children: [
-                            Positioned.fill(
-                              child: Listener(
-                                behavior: HitTestBehavior.translucent,
-                                onPointerDown: (e) =>
-                                    _handlePointerDown(e, canvasSize, summary),
-                                onPointerMove: (e) =>
-                                    _handlePointerMove(e, canvasSize),
-                                onPointerUp: _handlePointerUp,
-                                onPointerCancel: _handlePointerUp,
-                                child: InteractiveViewer(
-                                  transformationController:
-                                      _transformationController,
-                                  panEnabled: !isDraggingItem,
-                                  scaleEnabled: !isDraggingItem,
-                                  minScale: 0.6,
-                                  maxScale: 5.0,
-                                  boundaryMargin: const EdgeInsets.all(220),
-                                  child: CustomPaint(
-                                    painter: DesignCanvasPainter(
-                                      config: _config,
-                                      summary: summary,
-                                      placedMetals: _placedMetals,
-                                      selectedMetalId: _selectedMetalId,
-                                      ornaments: _ornaments,
-                                      selectedOrnamentId: _selectedOrnamentId,
-                                      selectedTemplatePart:
-                                          _selectedTemplatePart,
-                                      selectedBarIndex: _selectedBarIndex,
-                                      activeTopControlPointId:
-                                          _activeTopControlPointId,
-                                      isDraggingArch: _dragMode ==
-                                              _CanvasDragMode.archHandle ||
-                                          _dragMode ==
-                                              _CanvasDragMode.topControlPoint,
-                                      isDraggingUnderArchStrip: _dragMode ==
-                                          _CanvasDragMode.dragUnderArchStrip,
-                                      isSnappedAxis: _isSnappedAxis,
-                                      viewMode: _viewMode,
-                                      tracingImage: _tracingImage,
-                                      showTracingImage: _showTracingImage,
-                                      tracingOpacity: _tracingOpacity,
-                                    ),
-                                    child: const SizedBox.expand(),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            if (isBlank &&
-                                _placedMetals.isEmpty &&
-                                _ornaments.isEmpty)
-                              const Center(
-                                child: IgnorePointer(
-                                  child: Padding(
-                                    padding: EdgeInsets.all(24),
-                                    child: Text(
-                                      'Tuščias lapas\nSpauskite „+ Metalas“ arba „+ Ornamentai“, kad pradėtumėte dėlioti savo gaminį.',
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                        fontSize: 13.5,
-                                        height: 1.5,
-                                        color: AppColors.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        );
-                      },
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
-            // 4. Pasirinkto metalo, šablono elemento arba ornamento informacijos kortelė
-            if (!_showImportedCadView && selectionCard != null) ...[
-              const SizedBox(height: 8),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                child: selectionCard,
-              ),
-            ],
-
-            // 5. Šablono matmenų valdikliai (nerodomi Tuščiame lape ir importuoto CAD vaizde)
-            if (!_showImportedCadView && _controlsExpanded && !isBlank) ...[
-              const SizedBox(height: 8),
-              Flexible(
-                flex: 10,
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  child: Container(
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-                    decoration: BoxDecoration(
+                  // Right settings & summary side panel (never covers canvas)
+                  Container(
+                    key: const Key('dizainas_desktop_panel'),
+                    width: 344,
+                    decoration: const BoxDecoration(
                       color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppColors.border),
+                      border: Border(
+                        left: BorderSide(color: AppColors.border, width: 1),
+                      ),
                     ),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text(
-                              'Rėmo viršaus forma',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
-                            Text(
-                              _config.hasCustomTopBends
-                                  ? 'Laisva kreivė (${_config.topControlPoints.length} tšk.)'
-                                  : 'Tempkite viršų arba 2× bakstelėkite',
-                              style: const TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.accent,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Row(
-                          children: [
-                            for (int i = 0; i < TopShape.values.length; i++) ...[
-                              Expanded(
-                                child: _ShapeOptionButton(
-                                  label: TopShape.values[i].label,
-                                  selected: !_config.hasCustomTopBends &&
-                                      _config.topShape == TopShape.values[i],
-                                  onTap: () {
-                                    setState(() {
-                                      _config = _config.copyWith(
-                                        topShape: TopShape.values[i],
-                                        topControlPoints: const [],
-                                      );
-                                      _activeTopControlPointId = null;
-                                    });
-                                  },
+                        Expanded(
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(14),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                const Text(
+                                  'PARAMETRAI IR ELEMENTAI',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.7,
+                                    color: AppColors.textSecondary,
+                                  ),
                                 ),
-                              ),
-                              if (i < TopShape.values.length - 1)
-                                const SizedBox(width: 6),
-                            ],
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        _DimensionSliderRow(
-                          label: _config.template.isSlidingGate
-                              ? 'Pravažiavimo plotis (m)'
-                              : 'Plotis (m)',
-                          valueText: '${formatDecimal(_config.widthMeters)} m',
-                          value: _config.widthMeters,
-                          min: DesignConfig.minWidthMeters,
-                          max: DesignConfig.maxWidthMeters,
-                          divisions: 108,
-                          onChanged: _updateWidth,
-                          onDecrement: () =>
-                              _updateWidth(_config.widthMeters - 0.1),
-                          onIncrement: () =>
-                              _updateWidth(_config.widthMeters + 0.1),
-                          onValueTap: () => _openExactNumberDialog(
-                            title: _config.template.isSlidingGate
-                                ? 'Pravažiavimo plotis'
-                                : 'Plotis',
-                            unitLabel: 'm',
-                            currentValue: _config.widthMeters,
-                            minValue: DesignConfig.minWidthMeters,
-                            maxValue: DesignConfig.maxWidthMeters,
-                            onSubmitted: _updateWidth,
-                          ),
-                        ),
-                        if (_config.template.isSlidingGate)
-                          _DimensionSliderRow(
-                            label: 'Atsvaros uodega (m)',
-                            valueText:
-                                '${formatDecimal(_config.tailLengthMeters)} m',
-                            value: _config.tailLengthMeters,
-                            min: DesignConfig.minTailLengthMeters,
-                            max: DesignConfig.maxTailLengthMeters,
-                            divisions: 44,
-                            onChanged: _updateTailLength,
-                            onDecrement: () => _updateTailLength(
-                              _config.tailLengthMeters - 0.1,
-                            ),
-                            onIncrement: () => _updateTailLength(
-                              _config.tailLengthMeters + 0.1,
-                            ),
-                            onValueTap: () => _openExactNumberDialog(
-                              title: 'Atsvaros uodega',
-                              unitLabel: 'm',
-                              currentValue: _config.tailLengthMeters,
-                              minValue: DesignConfig.minTailLengthMeters,
-                              maxValue: DesignConfig.maxTailLengthMeters,
-                              onSubmitted: _updateTailLength,
+                                const SizedBox(height: 10),
+                                if (!_showImportedCadView &&
+                                    selectionCard != null) ...[
+                                  selectionCard,
+                                  const SizedBox(height: 12),
+                                ],
+                                if (!_showImportedCadView && !isBlank)
+                                  _buildDimensionControlsCard()
+                                else if (!_showImportedCadView && isBlank)
+                                  Container(
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.surfaceElevated,
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(
+                                        color: AppColors.border,
+                                      ),
+                                    ),
+                                    child: const Text(
+                                      'Tuščio lapo režimas: dėliokite metalus („+ Metalas“) ir ornamentus („+ Ornamentai“). Pelės ratukas priartina brėžinį.',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        height: 1.45,
+                                        color: AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
-                        _DimensionSliderRow(
-                          label: 'Aukštis (m)',
-                          valueText: '${formatDecimal(_config.heightMeters)} m',
-                          value: _config.heightMeters,
-                          min: DesignConfig.minHeightMeters,
-                          max: DesignConfig.maxHeightMeters,
-                          divisions: 38,
-                          onChanged: _updateHeight,
-                          onDecrement: () =>
-                              _updateHeight(_config.heightMeters - 0.1),
-                          onIncrement: () =>
-                              _updateHeight(_config.heightMeters + 0.1),
-                          onValueTap: () => _openExactNumberDialog(
-                            title: 'Aukštis',
-                            unitLabel: 'm',
-                            currentValue: _config.heightMeters,
-                            minValue: DesignConfig.minHeightMeters,
-                            maxValue: DesignConfig.maxHeightMeters,
-                            onSubmitted: _updateHeight,
-                          ),
                         ),
-                        _DimensionSliderRow(
-                          label: 'Tarpas tarp strypų (cm)',
-                          valueText:
-                              '${formatCompactNumber(_config.barSpacingCm)} cm',
-                          value: _config.barSpacingCm,
-                          min: DesignConfig.minSpacingCm,
-                          max: DesignConfig.maxSpacingCm,
-                          divisions: 24,
-                          onChanged: _updateSpacing,
-                          onDecrement: () =>
-                              _updateSpacing(_config.barSpacingCm - 1.0),
-                          onIncrement: () =>
-                              _updateSpacing(_config.barSpacingCm + 1.0),
-                          onValueTap: () => _openExactNumberDialog(
-                            title: 'Tarpas tarp strypų',
-                            unitLabel: 'cm',
-                            currentValue: _config.barSpacingCm,
-                            minValue: DesignConfig.minSpacingCm,
-                            maxValue: DesignConfig.maxSpacingCm,
-                            onSubmitted: _updateSpacing,
+                        const Divider(color: AppColors.border, height: 1),
+                        Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: _buildSummaryBarCard(
+                            summary: summary,
+                            isBlank: isBlank,
+                            placedMeters: placedMeters,
                           ),
                         ),
                       ],
                     ),
                   ),
-                ),
-              ),
-            ],
-
-            // 6. Atnaujinta gyva suvestinė apačioje + ryškus mygtukas „Į sąmatą“
-            const SizedBox(height: 8),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppColors.accentSoft, width: 1.4),
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    if (isBlank)
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _SummaryMetric(
-                              label: 'Metalai',
-                              value: '${_placedMetals.length} det.',
-                            ),
-                          ),
-                          const _SummaryDivider(),
-                          Expanded(
-                            child: _SummaryMetric(
-                              label: 'Bendras ilgis',
-                              value: '${formatDecimal(placedMeters)} m',
-                            ),
-                          ),
-                          const _SummaryDivider(),
-                          Expanded(
-                            child: _SummaryMetric(
-                              label: 'Ornamentai',
-                              value: '${_ornaments.length} vnt.',
-                              highlight: true,
-                            ),
-                          ),
-                        ],
-                      )
-                    else
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _SummaryMetric(
-                              label: 'Rėmo vamzdis',
-                              value:
-                                  '${formatDecimal(summary.frameLengthMeters + summary.underArchStripLengthMeters + placedMeters)} m',
-                            ),
-                          ),
-                          const _SummaryDivider(),
-                          Expanded(
-                            child: _SummaryMetric(
-                              label: 'Strypai',
-                              value: '${summary.verticalBarCount} vnt.',
-                            ),
-                          ),
-                          const _SummaryDivider(),
-                          Expanded(
-                            child: _SummaryMetric(
-                              label: 'Strypų ilgis',
-                              value:
-                                  '${formatDecimal(summary.verticalBarsTotalLengthMeters)} m',
-                            ),
-                          ),
-                          const _SummaryDivider(),
-                          Expanded(
-                            child: _SummaryMetric(
-                              label: 'Ornamentai',
-                              value: '${_ornaments.length} vnt.',
-                              highlight: true,
-                            ),
-                          ),
-                        ],
-                      ),
+                ],
+              )
+            // ---------------------------------------------------------------
+            // MOBILE (< 900px): Untouched vertical layout
+            // ---------------------------------------------------------------
+            : Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  templateRow,
+                  const SizedBox(height: 5),
+                  if (!_showImportedCadView) toolBarRow,
+                  if (_showImportedCadView && _importedCadBytes != null) ...[
+                    importedCadHeader,
                     const SizedBox(height: 8),
-                    SizedBox(
-                      height: 38,
-                      child: FilledButton.icon(
-                        onPressed: () => _transferToEstimate(summary),
-                        style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          textStyle: const TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w800,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
+                    Expanded(child: importedCadCanvas),
+                    const SizedBox(height: 8),
+                  ],
+                  if (!_showImportedCadView && _tracingImage != null) ...[
+                    const SizedBox(height: 5),
+                    tracingControlBar,
+                  ],
+                  const SizedBox(height: 6),
+                  if (!_showImportedCadView)
+                    Expanded(
+                      flex: (_controlsExpanded && !isBlank) ? 12 : 22,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: _buildInteractiveCanvasWidget(
+                          summary: summary,
+                          isBlank: isBlank,
+                          isDraggingItem: isDraggingItem,
                         ),
-                        icon: const Icon(Icons.calculate_rounded, size: 18),
-                        label: const Text('Į sąmatą'),
+                      ),
+                    ),
+                  if (!_showImportedCadView && selectionCard != null) ...[
+                    const SizedBox(height: 8),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      child: selectionCard,
+                    ),
+                  ],
+                  if (!_showImportedCadView &&
+                      _controlsExpanded &&
+                      !isBlank) ...[
+                    const SizedBox(height: 8),
+                    Flexible(
+                      flex: 10,
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: _buildDimensionControlsCard(),
                       ),
                     ),
                   ],
-                ),
+                  const SizedBox(height: 8),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+                    child: _buildSummaryBarCard(
+                      summary: summary,
+                      isBlank: isBlank,
+                      placedMeters: placedMeters,
+                    ),
+                  ),
+                ],
               ),
-            ),
-          ],
-        ),
       ),
     );
   }

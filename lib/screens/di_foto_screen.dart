@@ -12,6 +12,7 @@ import '../services/project_media_service.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../utils/responsive.dart';
 import '../widgets/app_settings_button.dart';
 import '../widgets/app_tools_button.dart';
 import '../widgets/app_version_badge.dart';
@@ -482,21 +483,24 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
     final height = _parsePositiveMetric(_heightController.text);
     final area = (width != null && height != null) ? width * height : null;
 
+    final desktop = isDesktopLayout(context);
     return Scaffold(
       appBar: AppBar(
         title: const Text('DI Foto'),
-        actions: const [
-          AppToolsButton(),
-          AppSettingsButton(),
-          AppVersionBadge(),
+        actions: [
+          if (!desktop) const AppToolsButton(),
+          if (!desktop) const AppSettingsButton(),
+          if (!desktop) const AppVersionBadge(),
         ],
       ),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(18, 12, 18, 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+          child: DesktopCenteredBody(
+            maxWidth: 900,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
               // Aktyvaus analizės tiekėjo etiketė (paspaudus atidaro Nustatymus)
               ValueListenableBuilder<AiSettings>(
                 valueListenable: SettingsService.settingsNotifier,
@@ -869,6 +873,7 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
                 ),
               ],
             ],
+            ),
           ),
         ),
       ),

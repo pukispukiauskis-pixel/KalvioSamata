@@ -3938,6 +3938,101 @@ void main() {
     },
   );
 
+  testWidgets(
+    'Desktop layout (>= 900px) renders Sidebar, multi-column grids, side panels in Dizainas/DI Dizaineris, and 900px maxWidth Settings',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await MetalsStore.instance.ensureLoaded();
+      final now = DateTime(2026, 12, 21);
+      await EstimateStorage().upsertEstimate(
+        Estimate(
+          id: 'est_desk_1',
+          title: 'Vartai A 4.0 x 1.8 m',
+          createdAt: now,
+          updatedAt: now,
+          metals: const [],
+          laborCost: 400.0,
+        ),
+      );
+      await EstimateStorage().upsertEstimate(
+        Estimate(
+          id: 'est_desk_2',
+          title: 'Vartai B 3.5 x 1.6 m',
+          createdAt: now,
+          updatedAt: now,
+          metals: const [],
+          laborCost: 350.0,
+        ),
+      );
+
+      await tester.pumpWidget(
+        const KalvioSamataApp(enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. Desktop sidebar replaces bottom NavigationBar
+      final sidebar = find.byKey(const Key('desktop_sidebar'));
+      expect(sidebar, findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+      expect(
+        find.descendant(of: sidebar, matching: find.text('Įrankiai')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: sidebar, matching: find.text('Nustatymai')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: sidebar, matching: find.text('○ Debesis neįjungtas')),
+        findsOneWidget,
+      );
+
+      // Sąmata 2-column grid displays both cards side-by-side at same Y
+      final posA = tester.getTopLeft(find.text('Vartai A 4.0 x 1.8 m'));
+      final posB = tester.getTopLeft(find.text('Vartai B 3.5 x 1.6 m'));
+      expect((posA.dy - posB.dy).abs(), lessThan(4.0));
+      expect((posA.dx - posB.dx).abs(), greaterThan(200.0));
+
+      // 2. Switch to Metalai via Sidebar
+      await tester.tap(
+        find.descendant(of: sidebar, matching: find.text('Metalai')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Bazinė juodojo metalo kaina'), findsOneWidget);
+
+      // 3. Switch to DI Dizaineris -> side-by-side preview + right panel
+      await tester.tap(
+        find.descendant(of: sidebar, matching: find.text('DI Dizaineris')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const Key('di_dizaineris_desktop_panel')),
+        findsOneWidget,
+      );
+      expect(find.text('DI kalvystės dizaino studija'), findsOneWidget);
+
+      // 4. Switch to Dizainas -> full-height canvas + right side panel
+      await tester.tap(
+        find.descendant(of: sidebar, matching: find.text('Dizainas')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('dizainas_desktop_panel')), findsOneWidget);
+      expect(find.text('PARAMETRAI IR ELEMENTAI'), findsOneWidget);
+
+      // 5. Open Settings from Sidebar -> cards constrained to <= 900px centered
+      await tester.tap(
+        find.descendant(of: sidebar, matching: find.text('Nustatymai')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Sinchronizacija (Debesis)'), findsOneWidget);
+      final firstCardSize = tester.getSize(find.byType(Card).first);
+      expect(firstCardSize.width, lessThanOrEqualTo(900.0));
+    },
+  );
+
   testWidgets('UpdateDialog shows Lithuanian update prompt and actions', (
     WidgetTester tester,
   ) async {

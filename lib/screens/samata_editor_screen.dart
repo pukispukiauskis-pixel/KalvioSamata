@@ -10,6 +10,7 @@ import '../services/metals_store.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../utils/responsive.dart';
 import '../widgets/app_version_badge.dart';
 import '../widgets/pdf_proposal_prep_sheet.dart';
 import 'pjovimo_ziniarastis_screen.dart';
@@ -423,9 +424,11 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
+          child: DesktopCenteredBody(
+            maxWidth: 900,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
               // 1. Pavadinimas
               Card(
                 child: Padding(
@@ -953,6 +956,7 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
                 ),
               ),
             ],
+            ),
           ),
         ),
       ),
@@ -965,8 +969,10 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
         ),
         child: SafeArea(
           top: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+          child: DesktopCenteredBody(
+            maxWidth: 900,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1030,6 +1036,7 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
                   ),
                 ),
               ],
+            ),
             ),
           ),
         ),

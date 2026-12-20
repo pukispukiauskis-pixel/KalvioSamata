@@ -10,6 +10,7 @@ import '../services/metals_store.dart';
 import '../services/workshop_calculators.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../utils/responsive.dart';
 import '../widgets/app_version_badge.dart';
 import 'pjovimo_ziniarastis_screen.dart';
 
@@ -655,16 +656,19 @@ class _IrankiaiScreenState extends State<IrankiaiScreen> {
           ),
         ),
         body: SafeArea(
-          child: TabBarView(
-            children: [
-              _buildBarSpacingTab(barResult),
-              _buildDiagonalTab(diagResult),
-              _buildArchRollTab(archResult, archBarsResult),
-              _buildStairRailingTab(stairResult),
-              _buildSlidingGateTab(slidingResult),
-              _buildHorizontalSlatsTab(slatsResult),
-              _buildRingBlankTab(ringResult),
-            ],
+          child: DesktopCenteredBody(
+            maxWidth: 900,
+            child: TabBarView(
+              children: [
+                _buildBarSpacingTab(barResult),
+                _buildDiagonalTab(diagResult),
+                _buildArchRollTab(archResult, archBarsResult),
+                _buildStairRailingTab(stairResult),
+                _buildSlidingGateTab(slidingResult),
+                _buildHorizontalSlatsTab(slatsResult),
+                _buildRingBlankTab(ringResult),
+              ],
+            ),
           ),
         ),
       ),
