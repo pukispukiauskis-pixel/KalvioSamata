@@ -4001,7 +4001,10 @@ void main() {
         find.descendant(of: sidebar, matching: find.text('Metalai')),
       );
       await tester.pumpAndSettle();
-      expect(find.text('Bazinė juodojo metalo kaina'), findsOneWidget);
+      expect(
+        find.text('Bazinė juodojo metalo kaina (€/kg)'),
+        findsOneWidget,
+      );
 
       // 3. Switch to DI Dizaineris -> side-by-side preview + right panel
       await tester.tap(

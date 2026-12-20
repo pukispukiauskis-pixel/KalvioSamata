@@ -2504,35 +2504,38 @@ class _DizainasScreenState extends State<DizainasScreen> {
       ),
     );
 
-    final importedCadCanvas = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: Container(
-          decoration: BoxDecoration(
-            color: const Color(0xFFFFFFFF),
-            border: Border.all(color: const Color(0xFF94A3B8), width: 1.3),
-            borderRadius: BorderRadius.circular(18),
-          ),
-          child: Listener(
-            onPointerSignal: _handleCanvasPointerSignal,
-            child: InteractiveViewer(
-              transformationController: _transformationController,
-              minScale: 0.8,
-              maxScale: 5.0,
-              child: Center(
-                child: Image.memory(
-                  _importedCadBytes!,
-                  width: double.infinity,
-                  fit: BoxFit.contain,
-                  filterQuality: FilterQuality.medium,
+    final importedCadBytes = _importedCadBytes;
+    final importedCadCanvas = importedCadBytes == null
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(18),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFFFF),
+                  border: Border.all(color: const Color(0xFF94A3B8), width: 1.3),
+                  borderRadius: BorderRadius.circular(18),
+                ),
+                child: Listener(
+                  onPointerSignal: _handleCanvasPointerSignal,
+                  child: InteractiveViewer(
+                    transformationController: _transformationController,
+                    minScale: 0.8,
+                    maxScale: 5.0,
+                    child: Center(
+                      child: Image.memory(
+                        importedCadBytes,
+                        width: double.infinity,
+                        fit: BoxFit.contain,
+                        filterQuality: FilterQuality.medium,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ),
-      ),
-    );
+          );
 
     return Scaffold(
       appBar: AppBar(
