@@ -2522,6 +2522,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('2,465 m (Rėmo apačia)'), findsWidgets);
+      await tester.scrollUntilVisible(
+        find.text('1,500 m (Rėmo šonas)'),
+        150,
+        scrollable: find.byType(Scrollable).last,
+      );
       expect(find.text('1,500 m (Rėmo šonas)'), findsWidgets);
 
       await tester.scrollUntilVisible(
@@ -3004,6 +3009,11 @@ void main() {
       await tester.tap(find.textContaining('Naudoti sandėlio atraižas'));
       await tester.pumpAndSettle();
 
+      await tester.scrollUntilVisible(
+        find.text('Sandėlio atraiža (1,60 m)'),
+        150,
+        scrollable: find.byType(Scrollable).last,
+      );
       expect(find.text('Iš sandėliuko'), findsWidgets);
       expect(find.text('Sandėlio atraiža (1,60 m)'), findsOneWidget);
 
