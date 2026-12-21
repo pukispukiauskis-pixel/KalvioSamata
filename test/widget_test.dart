@@ -2523,7 +2523,7 @@ void main() {
 
       expect(find.text('2,465 m (Rėmo apačia)'), findsWidgets);
       await tester.scrollUntilVisible(
-        find.text('1,500 m (Rėmo šonas)'),
+        find.text('1,500 m (Rėmo šonas)').first,
         150,
         scrollable: find.byType(Scrollable).last,
       );
