@@ -763,6 +763,9 @@ class _DizainasScreenState extends State<DizainasScreen> {
 
     final initialEstimate = created.copyWith(
       aiVisualizationPath: ProjectMediaService.latestAiDesignPath,
+      imageBase64: ProjectMediaService.encodeImageToBase64Jpeg(
+        ProjectMediaService.latestAiDesignBytes,
+      ),
     );
 
     await EstimateStorage().upsertEstimate(initialEstimate);
@@ -781,6 +784,7 @@ class _DizainasScreenState extends State<DizainasScreen> {
         _showImportedCadView ? _importedCadPhotoBytes : null;
     unawaited(() async {
       String? blueprintPath;
+      String? blueprintBase64;
       final blueprintBytes = importedCadSnapshot ??
           await ProjectMediaService.renderBlueprintPng(
             config: configSnapshot,
@@ -790,15 +794,23 @@ class _DizainasScreenState extends State<DizainasScreen> {
           );
       if (blueprintBytes != null) {
         blueprintPath = await ProjectMediaService.recordBlueprint(blueprintBytes);
+        blueprintBase64 =
+            ProjectMediaService.encodeImageToBase64Jpeg(blueprintBytes);
       }
 
       String? aiVisPath = initialEstimate.aiVisualizationPath;
+      String? aiImageBase64 = initialEstimate.imageBase64;
       final photoToRecord = importedPhotoSnapshot ?? tracingSnapshot;
       if (photoToRecord != null) {
         aiVisPath = await ProjectMediaService.recordAiDesign(photoToRecord);
+        aiImageBase64 =
+            ProjectMediaService.encodeImageToBase64Jpeg(photoToRecord);
       }
 
-      if (blueprintPath != null || aiVisPath != null) {
+      if (blueprintPath != null ||
+          blueprintBase64 != null ||
+          aiVisPath != null ||
+          aiImageBase64 != null) {
         final storage = EstimateStorage();
         final all = await storage.loadEstimates();
         for (final item in all) {
@@ -806,7 +818,9 @@ class _DizainasScreenState extends State<DizainasScreen> {
             await storage.upsertEstimate(
               item.copyWith(
                 blueprintImagePath: blueprintPath ?? item.blueprintImagePath,
+                blueprintBase64: blueprintBase64 ?? item.blueprintBase64,
                 aiVisualizationPath: aiVisPath ?? item.aiVisualizationPath,
+                imageBase64: aiImageBase64 ?? item.imageBase64,
               ),
             );
             break;

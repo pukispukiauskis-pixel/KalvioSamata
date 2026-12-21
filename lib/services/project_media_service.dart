@@ -1,9 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show Uint8List, kIsWeb;
 import 'package:flutter/material.dart';
+import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/design_config.dart';
@@ -124,6 +125,113 @@ class ProjectMediaService {
       }
     } catch (_) {
       // Ignore missing or unreadable file
+    }
+    return null;
+  }
+
+  /// Compresses an image to JPEG (max [maxDimension] px, quality [quality])
+  /// and encodes it as a Base64 string for Supabase cross-device sync.
+  static String? encodeImageToBase64Jpeg(
+    Uint8List? bytes, {
+    int maxDimension = 1024,
+    int quality = 78,
+  }) {
+    if (bytes == null || bytes.isEmpty) {
+      return null;
+    }
+    try {
+      final decoded = img.decodeImage(bytes);
+      if (decoded == null) {
+        // Fallback for synthetic/non-standard bytes if reasonably small
+        if (bytes.length <= 512 * 1024) {
+          return base64Encode(bytes);
+        }
+        return null;
+      }
+      img.Image processed = decoded;
+      if (decoded.width > maxDimension || decoded.height > maxDimension) {
+        if (decoded.width >= decoded.height) {
+          processed = img.copyResize(
+            decoded,
+            width: maxDimension,
+            interpolation: img.Interpolation.average,
+          );
+        } else {
+          processed = img.copyResize(
+            decoded,
+            height: maxDimension,
+            interpolation: img.Interpolation.average,
+          );
+        }
+      }
+      final jpegBytes = Uint8List.fromList(
+        img.encodeJpg(processed, quality: quality),
+      );
+      return base64Encode(jpegBytes);
+    } catch (_) {
+      if (bytes.length <= 512 * 1024) {
+        return base64Encode(bytes);
+      }
+      return null;
+    }
+  }
+
+  /// Reads a local image file and encodes it as compressed JPEG Base64.
+  static Future<String?> encodeImagePathToBase64Jpeg(
+    String? path, {
+    int maxDimension = 1024,
+    int quality = 78,
+  }) async {
+    final bytes = await readImageBytesFromPath(path);
+    if (bytes == null || bytes.isEmpty) {
+      return null;
+    }
+    return encodeImageToBase64Jpeg(
+      bytes,
+      maxDimension: maxDimension,
+      quality: quality,
+    );
+  }
+
+  /// Safely decodes a Base64 image string into bytes.
+  static Uint8List? decodeBase64Image(String? base64Data) {
+    if (base64Data == null) {
+      return null;
+    }
+    final trimmed = base64Data.trim();
+    if (trimmed.isEmpty) {
+      return null;
+    }
+    try {
+      final clean = trimmed.contains(',')
+          ? trimmed.substring(trimmed.indexOf(',') + 1)
+          : trimmed;
+      final bytes = base64Decode(clean);
+      return bytes.isNotEmpty ? bytes : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Resolves image bytes across devices:
+  /// 1. Local file path (fastest when on the originating device),
+  /// 2. Synced Base64 payload (`imageBase64` / `blueprintBase64`),
+  /// 3. Optional in-memory fallback (current session).
+  static Future<Uint8List?> resolveEstimateImageBytes({
+    String? localPath,
+    String? base64Data,
+    Uint8List? fallbackMemoryBytes,
+  }) async {
+    final fromFile = await readImageBytesFromPath(localPath);
+    if (fromFile != null && fromFile.isNotEmpty) {
+      return fromFile;
+    }
+    final fromBase64 = decodeBase64Image(base64Data);
+    if (fromBase64 != null && fromBase64.isNotEmpty) {
+      return fromBase64;
+    }
+    if (fallbackMemoryBytes != null && fallbackMemoryBytes.isNotEmpty) {
+      return fallbackMemoryBytes;
     }
     return null;
   }

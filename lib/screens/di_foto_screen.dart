@@ -309,8 +309,10 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
     final height = _parsePositiveMetric(_heightController.text) ?? 1.0;
 
     String? aiVisPath;
+    String? aiImageBase64;
     if (_imageBytes != null) {
       aiVisPath = await ProjectMediaService.recordAiDesign(_imageBytes!);
+      aiImageBase64 = ProjectMediaService.encodeImageToBase64Jpeg(_imageBytes!);
     }
 
     final estimate = result
@@ -320,7 +322,10 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
           heightMeters: height,
           notes: _notesController.text,
         )
-        .copyWith(aiVisualizationPath: aiVisPath);
+        .copyWith(
+          aiVisualizationPath: aiVisPath,
+          imageBase64: aiImageBase64,
+        );
 
     await EstimateStorage().upsertEstimate(estimate);
     if (!mounted) {

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../models/cutting_plan.dart';
@@ -7,6 +9,7 @@ import '../models/metal_item.dart';
 import '../services/estimate_storage.dart';
 import '../services/hardware_kits_store.dart';
 import '../services/metals_store.dart';
+import '../services/project_media_service.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
@@ -49,6 +52,7 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
   late bool _weldingEnabled;
   late WeldingCostMode _weldingCostMode;
   bool _isSaving = false;
+  Uint8List? _previewPhotoBytes;
 
   bool get _isEditing => widget.initialEstimate != null;
 
@@ -83,6 +87,7 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
       _laborController.text = existing.laborCost > 0
           ? formatCompactNumber(existing.laborCost)
           : '';
+      _loadPreviewPhoto(existing);
     } else {
       final defaults = SettingsService.settingsNotifier.value;
       _metals = [];
@@ -98,6 +103,18 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
           _weldingCostMode == WeldingCostMode.percentOfMetal
               ? formatCompactNumber(defaults.defaultWeldingPercent)
               : formatCompactNumber(defaults.defaultWeldingFixedEur);
+    }
+  }
+
+  Future<void> _loadPreviewPhoto(Estimate estimate) async {
+    final bytes = await ProjectMediaService.resolveEstimateImageBytes(
+      localPath: estimate.aiVisualizationPath,
+      base64Data: estimate.imageBase64,
+    );
+    if (mounted && bytes != null && bytes.isNotEmpty) {
+      setState(() {
+        _previewPhotoBytes = bytes;
+      });
     }
   }
 
@@ -180,6 +197,8 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
       cuttingSettings: _cuttingSettings,
       aiVisualizationPath: existing?.aiVisualizationPath,
       blueprintImagePath: existing?.blueprintImagePath,
+      imageBase64: existing?.imageBase64,
+      blueprintBase64: existing?.blueprintBase64,
     );
   }
 
@@ -451,6 +470,28 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
                           prefixIcon: Icon(Icons.title_rounded),
                         ),
                       ),
+                      if (_previewPhotoBytes != null) ...[
+                        const SizedBox(height: 14),
+                        ClipRRect(
+                          key: const Key('estimate_photo_preview'),
+                          borderRadius: BorderRadius.circular(14),
+                          child: Container(
+                            width: double.infinity,
+                            constraints: const BoxConstraints(maxHeight: 220),
+                            decoration: BoxDecoration(
+                              color: AppColors.background,
+                              border: Border.all(color: AppColors.border),
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                            child: Image.memory(
+                              _previewPhotoBytes!,
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, __, ___) =>
+                                  const SizedBox.shrink(),
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 14),
                       SizedBox(
                         width: double.infinity,
@@ -1236,6 +1277,18 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
       _quantityController.text = '';
       _pieceLengthController.text =
           formatCompactNumber(_selectedMetal.standardLengthMeters);
+    }
+  }
+
+  Future<void> _loadPreviewPhoto(Estimate estimate) async {
+    final bytes = await ProjectMediaService.resolveEstimateImageBytes(
+      localPath: estimate.aiVisualizationPath,
+      base64Data: estimate.imageBase64,
+    );
+    if (mounted && bytes != null && bytes.isNotEmpty) {
+      setState(() {
+        _previewPhotoBytes = bytes;
+      });
     }
   }
 

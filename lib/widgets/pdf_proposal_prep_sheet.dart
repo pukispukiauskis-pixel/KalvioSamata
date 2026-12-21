@@ -68,15 +68,17 @@ class _PdfProposalPrepSheetState extends State<_PdfProposalPrepSheet> {
   Future<void> _loadMediaAndSettings() async {
     final settings = await SettingsService.loadAllSettings();
 
-    Uint8List? aiBytes = await ProjectMediaService.readImageBytesFromPath(
-      widget.estimate.aiVisualizationPath,
+    final aiBytes = await ProjectMediaService.resolveEstimateImageBytes(
+      localPath: widget.estimate.aiVisualizationPath,
+      base64Data: widget.estimate.imageBase64,
+      fallbackMemoryBytes: ProjectMediaService.latestAiDesignBytes,
     );
-    aiBytes ??= ProjectMediaService.latestAiDesignBytes;
 
-    Uint8List? bpBytes = await ProjectMediaService.readImageBytesFromPath(
-      widget.estimate.blueprintImagePath,
+    final bpBytes = await ProjectMediaService.resolveEstimateImageBytes(
+      localPath: widget.estimate.blueprintImagePath,
+      base64Data: widget.estimate.blueprintBase64,
+      fallbackMemoryBytes: ProjectMediaService.latestBlueprintBytes,
     );
-    bpBytes ??= ProjectMediaService.latestBlueprintBytes;
 
     if (!mounted) {
       return;

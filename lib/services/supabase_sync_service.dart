@@ -13,6 +13,7 @@ import 'estimate_storage.dart';
 import 'hardware_kits_store.dart';
 import 'metals_store.dart';
 import 'offcuts_store.dart';
+import 'project_media_service.dart';
 import 'project_tracking_store.dart';
 import 'settings_service.dart';
 import 'windows_oauth_server.dart';
@@ -810,11 +811,52 @@ class SupabaseSyncService {
     SharedPreferences prefs,
   ) async {
     final storage = EstimateStorage();
-    final localList = await storage.loadEstimates();
-    final localMap = <String, Estimate>{
-      for (final e in localList)
-        if (e.id.isNotEmpty) e.id: e,
-    };
+    final rawLocalList = await storage.loadEstimates();
+    final localMap = <String, Estimate>{};
+    bool localChanged = false;
+
+    // Backfill Base64 JPEG payloads for existing local estimates that have
+    // local photo/blueprint files so syncing from phone uploads them to cloud.
+    for (final e in rawLocalList) {
+      if (e.id.isEmpty) {
+        continue;
+      }
+      var enriched = e;
+      bool backfilled = false;
+      if ((enriched.imageBase64 == null || enriched.imageBase64!.isEmpty) &&
+          enriched.aiVisualizationPath != null &&
+          enriched.aiVisualizationPath!.isNotEmpty) {
+        final encoded = await ProjectMediaService.encodeImagePathToBase64Jpeg(
+          enriched.aiVisualizationPath,
+        );
+        if (encoded != null && encoded.isNotEmpty) {
+          enriched = enriched.copyWith(imageBase64: encoded);
+          backfilled = true;
+        }
+      }
+      if ((enriched.blueprintBase64 == null ||
+              enriched.blueprintBase64!.isEmpty) &&
+          enriched.blueprintImagePath != null &&
+          enriched.blueprintImagePath!.isNotEmpty) {
+        final encoded = await ProjectMediaService.encodeImagePathToBase64Jpeg(
+          enriched.blueprintImagePath,
+        );
+        if (encoded != null && encoded.isNotEmpty) {
+          enriched = enriched.copyWith(blueprintBase64: encoded);
+          backfilled = true;
+        }
+      }
+      if (backfilled) {
+        final nowUtc = DateTime.now().toUtc();
+        final bumped = nowUtc.isAfter(enriched.updatedAt.toUtc())
+            ? nowUtc
+            : enriched.updatedAt.toUtc().add(const Duration(seconds: 1));
+        enriched = enriched.copyWith(updatedAt: bumped);
+        localChanged = true;
+      }
+      localMap[enriched.id] = enriched;
+    }
+
     final localTombstones = await _loadTombstones(prefs, _deletedEstimatesKey);
 
     final remoteList = await backend.fetchEstimates(userId);
@@ -830,7 +872,6 @@ class SupabaseSyncService {
 
     final mergedLocal = <String, Estimate>{};
     final toPush = <CloudEstimateRow>[];
-    bool localChanged = false;
 
     for (final id in allIds) {
       final localEst = localMap[id];
@@ -886,14 +927,32 @@ class SupabaseSyncService {
           }
         } else if (remote.payload.isNotEmpty) {
           var parsed = Estimate.fromJson(remote.payload);
-          // Preserve device-local media file paths if the remote payload lacks them
+          // Preserve device-local media paths & Base64 images if remote payload lacks them
           if (localEst != null) {
+            final preservedImgB64 = parsed.imageBase64 ?? localEst.imageBase64;
+            final preservedBpB64 =
+                parsed.blueprintBase64 ?? localEst.blueprintBase64;
+            final remoteMissingMedia =
+                (parsed.imageBase64 == null && preservedImgB64 != null) ||
+                    (parsed.blueprintBase64 == null && preservedBpB64 != null);
             parsed = parsed.copyWith(
               aiVisualizationPath:
                   localEst.aiVisualizationPath ?? parsed.aiVisualizationPath,
               blueprintImagePath:
                   localEst.blueprintImagePath ?? parsed.blueprintImagePath,
+              imageBase64: preservedImgB64,
+              blueprintBase64: preservedBpB64,
             );
+            if (remoteMissingMedia) {
+              toPush.add(
+                CloudEstimateRow(
+                  id: id,
+                  payload: parsed.toJson(),
+                  updatedAt: remoteTime.add(const Duration(seconds: 1)),
+                  deleted: false,
+                ),
+              );
+            }
           }
           mergedLocal[id] = parsed;
           localTombstones.remove(id);
@@ -922,9 +981,39 @@ class SupabaseSyncService {
           );
         }
       } else {
-        // Equal timestamp -> keep current non-deleted state
+        // Equal timestamp -> keep current non-deleted state, but sync missing Base64 media
         if (!localIsDeleted && !remote.deleted && localEst != null) {
-          mergedLocal[id] = localEst;
+          final remoteImgB64 = remote.payload['imageBase64'] as String?;
+          final remoteBpB64 = remote.payload['blueprintBase64'] as String?;
+          final hasRemoteImg =
+              remoteImgB64 != null && remoteImgB64.isNotEmpty;
+          final hasRemoteBp = remoteBpB64 != null && remoteBpB64.isNotEmpty;
+          final hasLocalImg = localEst.imageBase64 != null &&
+              localEst.imageBase64!.isNotEmpty;
+          final hasLocalBp = localEst.blueprintBase64 != null &&
+              localEst.blueprintBase64!.isNotEmpty;
+
+          var reconciled = localEst;
+          if (!hasLocalImg && hasRemoteImg) {
+            reconciled = reconciled.copyWith(imageBase64: remoteImgB64);
+            localChanged = true;
+          }
+          if (!hasLocalBp && hasRemoteBp) {
+            reconciled = reconciled.copyWith(blueprintBase64: remoteBpB64);
+            localChanged = true;
+          }
+          mergedLocal[id] = reconciled;
+
+          if ((hasLocalImg && !hasRemoteImg) || (hasLocalBp && !hasRemoteBp)) {
+            toPush.add(
+              CloudEstimateRow(
+                id: id,
+                payload: reconciled.toJson(),
+                updatedAt: localTime.add(const Duration(seconds: 1)),
+                deleted: false,
+              ),
+            );
+          }
         }
       }
     }

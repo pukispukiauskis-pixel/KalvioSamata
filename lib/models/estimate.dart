@@ -172,6 +172,8 @@ class Estimate {
     this.cuttingSettings = const EstimateCuttingSettings(),
     this.aiVisualizationPath,
     this.blueprintImagePath,
+    this.imageBase64,
+    this.blueprintBase64,
   });
 
   final String id;
@@ -193,6 +195,8 @@ class Estimate {
   final EstimateCuttingSettings cuttingSettings;
   final String? aiVisualizationPath;
   final String? blueprintImagePath;
+  final String? imageBase64;
+  final String? blueprintBase64;
 
   Estimate copyWith({
     String? id,
@@ -214,6 +218,8 @@ class Estimate {
     EstimateCuttingSettings? cuttingSettings,
     String? aiVisualizationPath,
     String? blueprintImagePath,
+    String? imageBase64,
+    String? blueprintBase64,
   }) {
     return Estimate(
       id: id ?? this.id,
@@ -238,6 +244,8 @@ class Estimate {
       cuttingSettings: cuttingSettings ?? this.cuttingSettings,
       aiVisualizationPath: aiVisualizationPath ?? this.aiVisualizationPath,
       blueprintImagePath: blueprintImagePath ?? this.blueprintImagePath,
+      imageBase64: imageBase64 ?? this.imageBase64,
+      blueprintBase64: blueprintBase64 ?? this.blueprintBase64,
     );
   }
 
@@ -306,6 +314,10 @@ class Estimate {
       if (aiVisualizationPath != null)
         'aiVisualizationPath': aiVisualizationPath,
       if (blueprintImagePath != null) 'blueprintImagePath': blueprintImagePath,
+      if (imageBase64 != null && imageBase64!.isNotEmpty)
+        'imageBase64': imageBase64,
+      if (blueprintBase64 != null && blueprintBase64!.isNotEmpty)
+        'blueprintBase64': blueprintBase64,
     };
   }
 
@@ -352,6 +364,12 @@ class Estimate {
       ),
       aiVisualizationPath: json['aiVisualizationPath'] as String?,
       blueprintImagePath: json['blueprintImagePath'] as String?,
+      imageBase64: (json['imageBase64'] as String?)?.isNotEmpty == true
+          ? json['imageBase64'] as String
+          : null,
+      blueprintBase64: (json['blueprintBase64'] as String?)?.isNotEmpty == true
+          ? json['blueprintBase64'] as String
+          : null,
     );
   }
 }

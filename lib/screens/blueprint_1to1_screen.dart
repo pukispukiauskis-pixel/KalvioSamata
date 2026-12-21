@@ -440,7 +440,12 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
 
   Future<void> _recordCadAndAttachToEstimate(Uint8List pngBytes) async {
     final savedPath = await ProjectMediaService.recordBlueprint(pngBytes);
+    final blueprintBase64 =
+        ProjectMediaService.encodeImageToBase64Jpeg(pngBytes);
     final aiPath = await ProjectMediaService.recordAiDesign(
+      widget.result.originalPhotoBytes,
+    );
+    final aiImageBase64 = ProjectMediaService.encodeImageToBase64Jpeg(
       widget.result.originalPhotoBytes,
     );
 
@@ -453,7 +458,9 @@ class _Blueprint1To1ScreenState extends State<Blueprint1To1Screen> {
       await _estimateStorage.upsertEstimate(
         target.copyWith(
           blueprintImagePath: savedPath ?? target.blueprintImagePath,
+          blueprintBase64: blueprintBase64 ?? target.blueprintBase64,
           aiVisualizationPath: aiPath ?? target.aiVisualizationPath,
+          imageBase64: aiImageBase64 ?? target.imageBase64,
         ),
       );
     }
