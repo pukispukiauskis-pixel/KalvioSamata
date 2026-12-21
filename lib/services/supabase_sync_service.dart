@@ -15,6 +15,7 @@ import 'metals_store.dart';
 import 'offcuts_store.dart';
 import 'project_tracking_store.dart';
 import 'settings_service.dart';
+import 'windows_oauth_server.dart';
 
 enum CloudSyncStatus {
   signedOut,
@@ -136,6 +137,7 @@ class _SupabaseCloudBackend implements CloudSyncBackend {
 
   final SupabaseClient _client;
   RealtimeChannel? _channel;
+  WindowsOAuthCallbackServer? _activeWindowsOAuthServer;
 
   @override
   String? get currentUserId => _client.auth.currentUser?.id;
@@ -145,15 +147,58 @@ class _SupabaseCloudBackend implements CloudSyncBackend {
 
   @override
   Future<void> signInWithGoogle() async {
+    if (kIsWeb) {
+      await _client.auth.signInWithOAuth(
+        OAuthProvider.google,
+        redirectTo: SupabaseConfig.webRedirectUrl,
+        authScreenLaunchMode: LaunchMode.platformDefault,
+      );
+      return;
+    }
+
+    if (Platform.isWindows) {
+      await _signInWithGoogleWindows();
+      return;
+    }
+
     await _client.auth.signInWithOAuth(
       OAuthProvider.google,
-      redirectTo: kIsWeb
-          ? SupabaseConfig.webRedirectUrl
-          : SupabaseConfig.mobileRedirectUrl,
-      authScreenLaunchMode: kIsWeb
-          ? LaunchMode.platformDefault
-          : LaunchMode.externalApplication,
+      redirectTo: SupabaseConfig.mobileRedirectUrl,
+      authScreenLaunchMode: LaunchMode.externalApplication,
     );
+  }
+
+  Future<void> _signInWithGoogleWindows() async {
+    await _activeWindowsOAuthServer?.close();
+    final server = await WindowsOAuthCallbackServer.bind(
+      port: SupabaseConfig.windowsOAuthPort,
+    );
+    _activeWindowsOAuthServer = server;
+
+    try {
+      final callbackFuture = server.waitForCallback();
+      final launched = await _client.auth.signInWithOAuth(
+        OAuthProvider.google,
+        redirectTo: server.redirectUrl,
+        authScreenLaunchMode: LaunchMode.externalApplication,
+      );
+      if (!launched) {
+        throw StateError('Nepavyko atidaryti naršyklės Google prisijungimui.');
+      }
+
+      final callbackUri = await callbackFuture;
+      final code = callbackUri.queryParameters['code'];
+      if (code != null && code.isNotEmpty) {
+        await _client.auth.exchangeCodeForSession(code);
+      } else {
+        await _client.auth.getSessionFromUrl(callbackUri);
+      }
+    } finally {
+      await server.close();
+      if (identical(_activeWindowsOAuthServer, server)) {
+        _activeWindowsOAuthServer = null;
+      }
+    }
   }
 
   @override

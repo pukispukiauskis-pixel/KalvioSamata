@@ -46,6 +46,11 @@ class SupabaseConfig {
   /// in `android/app/src/main/AndroidManifest.xml` and Supabase Dashboard Redirect URLs.
   static const String mobileRedirectUrl = 'kalviosamata://login-callback';
 
+  /// Localhost HTTP loopback redirect for Windows desktop (.exe) OAuth callback.
+  /// Must be added to Supabase Dashboard Redirect URLs: `http://localhost:8923/callback`.
+  static const int windowsOAuthPort = 8923;
+  static const String windowsRedirectUrl = 'http://localhost:8923/callback';
+
   /// Dynamic Web redirect URL using current origin + base path
   /// (so both GitHub Pages `/KalvioSamata/` and root domains/localhost work seamlessly).
   static String webRedirectUrlFor(Uri baseUri) {
@@ -56,19 +61,21 @@ class SupabaseConfig {
 
   static String get webRedirectUrl => webRedirectUrlFor(Uri.base);
 
-  /// Resolves the appropriate OAuth `redirectTo` URL for Web vs Android/Mobile.
+  /// Resolves the appropriate OAuth `redirectTo` URL for Web, Windows (.exe), or Android APK.
   static String resolveOAuthRedirectUrl({
     required bool isWeb,
+    bool isWindows = false,
     Uri? webBaseUri,
   }) {
-    if (!isWeb) {
-      return mobileRedirectUrl;
+    if (isWeb) {
+      return webRedirectUrlFor(webBaseUri ?? Uri.base);
     }
-    return webRedirectUrlFor(webBaseUri ?? Uri.base);
+    if (isWindows) {
+      return windowsRedirectUrl;
+    }
+    return mobileRedirectUrl;
   }
 
-  /// Platform-aware OAuth redirect URL:
-  /// - Web (`kIsWeb`): `Uri.base.origin + Uri.base.path`
-  /// - Android APK (`!kIsWeb`): `kalviosamata://login-callback`
+  /// Platform-aware OAuth redirect URL (Web vs Mobile fallback; Windows uses [windowsRedirectUrl]).
   static String get oauthRedirectUrl => resolveOAuthRedirectUrl(isWeb: kIsWeb);
 }

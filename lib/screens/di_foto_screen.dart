@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
@@ -102,8 +103,14 @@ class _DiFotoScreenState extends State<DiFotoScreen> {
 
   Future<void> _pickImage(ImageSource source) async {
     try {
+      final effectiveSource =
+          (!kIsWeb &&
+                  defaultTargetPlatform == TargetPlatform.windows &&
+                  source == ImageSource.camera)
+              ? ImageSource.gallery
+              : source;
       final picked = await _imagePicker.pickImage(
-        source: source,
+        source: effectiveSource,
         maxWidth: 1600,
         maxHeight: 1600,
         imageQuality: 82,

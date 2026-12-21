@@ -903,7 +903,10 @@ class PdfProposalService {
       // Fallback for non-Android / tests
     }
 
-    final dir = await getApplicationDocumentsDirectory();
+    final Directory dir = (!kIsWeb && Platform.isWindows)
+        ? (await getDownloadsDirectory() ??
+            await getApplicationDocumentsDirectory())
+        : await getApplicationDocumentsDirectory();
     final outFile = File('${dir.path}${Platform.pathSeparator}$fileName');
     await outFile.writeAsBytes(pdfBytes, flush: true);
     return outFile.path;

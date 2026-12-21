@@ -137,7 +137,7 @@ class AppUpdateService {
   }
 
   static Future<UpdateInfo?> checkForUpdate() async {
-    if (kIsWeb) {
+    if (kIsWeb || !Platform.isAndroid) {
       return null;
     }
     final currentVersion = currentVersionNotifier.value.isNotEmpty

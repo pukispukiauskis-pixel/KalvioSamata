@@ -596,7 +596,10 @@ class ImageGenerationService {
       // Fallback for non-Android / test environments
     }
 
-    final dir = await getApplicationDocumentsDirectory();
+    final Directory dir = (!kIsWeb && Platform.isWindows)
+        ? (await getDownloadsDirectory() ??
+            await getApplicationDocumentsDirectory())
+        : await getApplicationDocumentsDirectory();
     final outFile = File('${dir.path}${Platform.pathSeparator}$fileName');
     await outFile.writeAsBytes(jpegBytes, flush: true);
     return outFile.path;

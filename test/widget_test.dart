@@ -43,6 +43,7 @@ import 'package:kalvio_samata/services/project_media_service.dart';
 import 'package:kalvio_samata/services/project_tracking_store.dart';
 import 'package:kalvio_samata/services/settings_service.dart';
 import 'package:kalvio_samata/services/supabase_sync_service.dart';
+import 'package:kalvio_samata/services/windows_oauth_server.dart';
 import 'package:kalvio_samata/services/workshop_calculators.dart';
 import 'package:kalvio_samata/widgets/blueprint_mode_picker_sheet.dart';
 import 'package:kalvio_samata/widgets/ornament_painter.dart';
@@ -4074,6 +4075,17 @@ void main() {
       );
       expect(
         SupabaseConfig.resolveOAuthRedirectUrl(
+          isWeb: false,
+          isWindows: true,
+        ),
+        'http://localhost:8923/callback',
+      );
+      expect(
+        SupabaseConfig.windowsRedirectUrl,
+        'http://localhost:8923/callback',
+      );
+      expect(
+        SupabaseConfig.resolveOAuthRedirectUrl(
           isWeb: true,
           webBaseUri: Uri.parse(
             'https://pukispukiauskis-pixel.github.io/KalvioSamata/',
@@ -4156,7 +4168,41 @@ void main() {
       expect(reloaded.businessName, 'Kalvystės Studija UAB');
     },
   );
+
+  test(
+    'WindowsOAuthCallbackServer captures localhost OAuth code and serves Lithuanian confirmation HTML',
+    () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final server = await WindowsOAuthCallbackServer.bind(port: 0);
+        addTearDown(server.close);
+
+        expect(server.redirectUrl, 'http://localhost:${server.port}/callback');
+
+        final callbackFuture = server.waitForCallback(
+          timeout: const Duration(seconds: 10),
+        );
+
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        final req = await client.getUrl(
+          Uri.parse('${server.redirectUrl}?code=pkce_win_abc123'),
+        );
+        final resp = await req.close();
+        final body = await resp.transform(utf8.decoder).join();
+
+        expect(resp.statusCode, HttpStatus.ok);
+        expect(body, contains('Prisijungta!'));
+        expect(body, contains('Galite uždaryti šį langą'));
+
+        final capturedUri = await callbackFuture;
+        expect(capturedUri.path, '/callback');
+        expect(capturedUri.queryParameters['code'], 'pkce_win_abc123');
+      }, _PassThroughHttpOverrides());
+    },
+  );
 }
+
+class _PassThroughHttpOverrides extends HttpOverrides {}
 
 class _FakeCloudSyncBackend implements CloudSyncBackend {
   String? _uid;

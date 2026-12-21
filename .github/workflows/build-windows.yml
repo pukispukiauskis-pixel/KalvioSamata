@@ -1,0 +1,99 @@
+name: Build Windows Desktop (.exe)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build_windows:
+    name: Build Flutter Windows Release & Package ZIP
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate and configure Windows desktop scaffold
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "windows")) {
+            $tmpScaffold = Join-Path $env:TEMP "kalvio_win_scaffold"
+            if (Test-Path $tmpScaffold) {
+              Remove-Item -Recurse -Force $tmpScaffold
+            }
+            flutter create --platforms=windows --org lt.kalviosamata --project-name kalvio_samata $tmpScaffold
+            Copy-Item -Path (Join-Path $tmpScaffold "windows") -Destination "windows" -Recurse -Force
+            Remove-Item -Recurse -Force $tmpScaffold
+          }
+
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+          # Set window title to "Kalvio Sąmata" (UTF-16 escaped) and Desktop-friendly size (1280x820)
+          $mainCpp = "windows\runner\main.cpp"
+          if (Test-Path $mainCpp) {
+            $cpp = [System.IO.File]::ReadAllText((Resolve-Path $mainCpp))
+            $cpp = $cpp -replace 'window\.Create\(L"[^"]*"', 'window.Create(L"Kalvio S\u0105mata"'
+            $cpp = $cpp -replace 'Win32Window::Size\(1280,\s*720\)', 'Win32Window::Size(1280, 820)'
+            [System.IO.File]::WriteAllText((Resolve-Path $mainCpp), $cpp, $utf8NoBom)
+          }
+
+          # Update executable metadata in Runner.rc (ASCII-safe for rc.exe)
+          $runnerRc = "windows\runner\Runner.rc"
+          if (Test-Path $runnerRc) {
+            $rc = [System.IO.File]::ReadAllText((Resolve-Path $runnerRc))
+            $rc = $rc -replace 'VALUE "FileDescription", "[^"]*"', 'VALUE "FileDescription", "Kalvio Samata"'
+            $rc = $rc -replace 'VALUE "ProductName", "[^"]*"', 'VALUE "ProductName", "Kalvio Samata"'
+            $rc = $rc -replace 'VALUE "InternalName", "[^"]*"', 'VALUE "InternalName", "KalvioSamata"'
+            [System.IO.File]::WriteAllText((Resolve-Path $runnerRc), $rc, $utf8NoBom)
+          }
+
+          # Apply custom Kalvio Sąmata multi-size Windows icon
+          if (Test-Path "assets\icons\kalvio_samata.ico") {
+            Copy-Item -Path "assets\icons\kalvio_samata.ico" -Destination "windows\runner\resources\app_icon.ico" -Force
+            Write-Host "Applied custom Kalvio Samata app_icon.ico"
+          }
+
+      - name: Install Flutter dependencies
+        shell: pwsh
+        run: flutter pub get
+
+      - name: Build Windows Release (.exe)
+        shell: pwsh
+        run: |
+          flutter build windows --release `
+            --build-name=1.0.${{ github.run_number }} `
+            --build-number=${{ github.run_number }}
+
+      - name: Package KalvioSamata-Windows.zip
+        shell: pwsh
+        run: |
+          $releaseDir = "build\windows\x64\runner\Release"
+          if (-not (Test-Path $releaseDir)) {
+            throw "Release directory not found: $releaseDir"
+          }
+          $exeFiles = Get-ChildItem -Path $releaseDir -Filter "*.exe"
+          if ($exeFiles.Count -eq 0) {
+            throw "No .exe produced in $releaseDir"
+          }
+          Write-Host "Packaged files in ${releaseDir}:"
+          Get-ChildItem -Path $releaseDir | Select-Object Name, Length | Format-Table -AutoSize
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath "KalvioSamata-Windows.zip" -Force
+          Get-Item "KalvioSamata-Windows.zip" | Select-Object Name, Length
+
+      - name: Upload KalvioSamata-Windows.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KalvioSamata-Windows
+          path: KalvioSamata-Windows.zip
+          retention-days: 30
