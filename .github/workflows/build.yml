@@ -1,4 +1,4 @@
-name: Build & Release Android APK
+name: Build & Release (Android APK + Windows EXE)
 
 on:
   push:
@@ -10,8 +10,8 @@ permissions:
   contents: write
 
 jobs:
-  build_and_release:
-    name: Build APK and Create Release
+  build-android:
+    name: Build & Sign Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -71,14 +71,138 @@ jobs:
           echo "$CERT_OUT"
           echo "$CERT_OUT" | grep -iq "eb3d9f588a49f05e3b255bc7bc40851d003d125a795e97fa20ccaf1c0c5911e5"
 
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android-apk
+          path: KalvioSamata-v1.0.${{ github.run_number }}.apk
+          retention-days: 7
+
+  build-windows:
+    name: Build Windows Desktop (.exe)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate and configure Windows desktop scaffold
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "windows")) {
+            $tmpScaffold = Join-Path $env:TEMP "kalvio_win_scaffold"
+            if (Test-Path $tmpScaffold) {
+              Remove-Item -Recurse -Force $tmpScaffold
+            }
+            flutter create --platforms=windows --org lt.kalviosamata --project-name kalvio_samata $tmpScaffold
+            Copy-Item -Path (Join-Path $tmpScaffold "windows") -Destination "windows" -Recurse -Force
+            Remove-Item -Recurse -Force $tmpScaffold
+          }
+
+          $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+          # Set window title to "Kalvio Sąmata" (UTF-16 escaped) and Desktop-friendly size (1280x820)
+          $mainCpp = "windows\runner\main.cpp"
+          if (Test-Path $mainCpp) {
+            $cpp = [System.IO.File]::ReadAllText((Resolve-Path $mainCpp))
+            $cpp = $cpp -replace 'window\.Create\(L"[^"]*"', 'window.Create(L"Kalvio S\u0105mata"'
+            $cpp = $cpp -replace 'Win32Window::Size\(1280,\s*720\)', 'Win32Window::Size(1280, 820)'
+            [System.IO.File]::WriteAllText((Resolve-Path $mainCpp), $cpp, $utf8NoBom)
+          }
+
+          # Update executable metadata in Runner.rc (ASCII-safe for rc.exe)
+          $runnerRc = "windows\runner\Runner.rc"
+          if (Test-Path $runnerRc) {
+            $rc = [System.IO.File]::ReadAllText((Resolve-Path $runnerRc))
+            $rc = $rc -replace 'VALUE "FileDescription", "[^"]*"', 'VALUE "FileDescription", "Kalvio Samata"'
+            $rc = $rc -replace 'VALUE "ProductName", "[^"]*"', 'VALUE "ProductName", "Kalvio Samata"'
+            $rc = $rc -replace 'VALUE "InternalName", "[^"]*"', 'VALUE "InternalName", "KalvioSamata"'
+            [System.IO.File]::WriteAllText((Resolve-Path $runnerRc), $rc, $utf8NoBom)
+          }
+
+          # Apply custom Kalvio Sąmata multi-size Windows icon
+          if (Test-Path "assets\icons\kalvio_samata.ico") {
+            Copy-Item -Path "assets\icons\kalvio_samata.ico" -Destination "windows\runner\resources\app_icon.ico" -Force
+            Write-Host "Applied custom Kalvio Samata app_icon.ico"
+          }
+
+      - name: Install Flutter dependencies
+        shell: pwsh
+        run: flutter pub get
+
+      - name: Build Windows Release (.exe)
+        shell: pwsh
+        run: |
+          flutter build windows --release `
+            --build-name=1.0.${{ github.run_number }} `
+            --build-number=${{ github.run_number }}
+
+      - name: Package KalvioSamata-Windows-v1.0.${{ github.run_number }}.zip
+        shell: pwsh
+        run: |
+          $releaseDir = "build\windows\x64\runner\Release"
+          if (-not (Test-Path $releaseDir)) {
+            throw "Release directory not found: $releaseDir"
+          }
+          $exeFiles = Get-ChildItem -Path $releaseDir -Filter "*.exe"
+          if ($exeFiles.Count -eq 0) {
+            throw "No .exe produced in $releaseDir"
+          }
+          $zipName = "KalvioSamata-Windows-v1.0.${{ github.run_number }}.zip"
+          Write-Host "Packaged files in ${releaseDir}:"
+          Get-ChildItem -Path $releaseDir | Select-Object Name, Length | Format-Table -AutoSize
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath $zipName -Force
+          Get-Item $zipName | Select-Object Name, Length
+
+      - name: Upload Windows ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-zip
+          path: KalvioSamata-Windows-v1.0.${{ github.run_number }}.zip
+          retention-days: 7
+
+  release:
+    name: Create Unified GitHub Release
+    needs: [build-android, build-windows]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-android-apk
+          path: release-assets
+
+      - name: Download Windows ZIP artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows-zip
+          path: release-assets
+
+      - name: Verify both release assets exist
+        run: |
+          ls -lh release-assets/
+          test -f "release-assets/KalvioSamata-v1.0.${{ github.run_number }}.apk"
+          test -f "release-assets/KalvioSamata-Windows-v1.0.${{ github.run_number }}.zip"
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Kalvio Sąmata v1.0.${{ github.run_number }}
           body: |
-            Automatiškai sukompiliuota ir nuolatiniu raktu (`kalvio_key.jks`) pasirašyta Android APK versija `v1.0.${{ github.run_number }}` iš `main` šakos.
+            Automatiškai sukompiliuota **„Kalvio Sąmata“ `v1.0.${{ github.run_number }}`** versija iš `main` šakos.
 
-            Programėlė automatiškai tikrina ir įdiegia atnaujinimus tiesiai iš GitHub Releases.
-          files: KalvioSamata-v1.0.${{ github.run_number }}.apk
+            ### Įtraukti failai:
+            - **Android (`.apk`):** `KalvioSamata-v1.0.${{ github.run_number }}.apk` — pasirašyta nuolatiniu raktu (`kalvio_key.jks`); programėlė telefone automatiškai tikrina ir įdiegia atnaujinimus tiesiai iš GitHub Releases.
+            - **Windows darbalaukis (`.exe`):** `KalvioSamata-Windows-v1.0.${{ github.run_number }}.zip` — pilnas darbalaukio paketas (`.exe`, visi būtini `.dll` ir `data/` aplankas). Išarchyvuokite visą ZIP į vieną aplanką ir paleiskite `kalvio_samata.exe`.
+          files: |
+            release-assets/KalvioSamata-v1.0.${{ github.run_number }}.apk
+            release-assets/KalvioSamata-Windows-v1.0.${{ github.run_number }}.zip
           make_latest: true
