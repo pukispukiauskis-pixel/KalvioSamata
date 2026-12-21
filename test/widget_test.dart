@@ -4034,7 +4034,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Sinchronizacija (Debesis)'), findsOneWidget);
-      expect(find.byTooltip('Atgal'), findsOneWidget);
+      expect(find.byType(BackButton), findsOneWidget);
 
       final scrollSize = tester.getSize(find.byType(SingleChildScrollView).first);
       expect(scrollSize.height, greaterThan(400.0));
@@ -4050,7 +4050,7 @@ void main() {
       expect(firstCardSize.width, lessThanOrEqualTo(900.0));
 
       // Back button returns cleanly from Settings to the main shell
-      await tester.tap(find.byTooltip('Atgal'));
+      await tester.pageBack();
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('desktop_sidebar')), findsOneWidget);
     },

@@ -316,13 +316,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        leading: Navigator.of(context).canPop()
-            ? IconButton(
-                tooltip: 'Atgal',
-                icon: const Icon(Icons.arrow_back_rounded),
-                onPressed: () => Navigator.of(context).maybePop(),
-              )
-            : null,
         title: const Text('Nustatymai'),
         actions: const [
           AppVersionBadge(),
