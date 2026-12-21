@@ -2522,11 +2522,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('2,465 m (Rėmo apačia)'), findsWidgets);
-      await tester.scrollUntilVisible(
-        find.text('1,500 m (Rėmo šonas)').first,
-        150,
-        scrollable: find.byType(Scrollable).last,
-      );
+      await tester.drag(find.byType(Scrollable).last, const Offset(0, -180));
+      await tester.pumpAndSettle();
       expect(find.text('1,500 m (Rėmo šonas)'), findsWidgets);
 
       await tester.scrollUntilVisible(
