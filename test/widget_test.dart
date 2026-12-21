@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:image/image.dart' as img;
+import 'package:kalvio_samata/config/supabase_config.dart';
 import 'package:kalvio_samata/data/metals_catalog.dart';
 import 'package:kalvio_samata/main.dart';
 import 'package:kalvio_samata/models/cutting_plan.dart';
@@ -4059,12 +4060,109 @@ void main() {
     expect(find.text('Vėliau'), findsOneWidget);
     expect(find.text('Atnaujinti dabar'), findsOneWidget);
   });
+
+  test(
+    'SupabaseConfig resolves kalviosamata://login-callback for Android and origin+path for Web',
+    () {
+      expect(
+        SupabaseConfig.mobileRedirectUrl,
+        'kalviosamata://login-callback',
+      );
+      expect(
+        SupabaseConfig.resolveOAuthRedirectUrl(isWeb: false),
+        'kalviosamata://login-callback',
+      );
+      expect(
+        SupabaseConfig.resolveOAuthRedirectUrl(
+          isWeb: true,
+          webBaseUri: Uri.parse(
+            'https://pukispukiauskis-pixel.github.io/KalvioSamata/',
+          ),
+        ),
+        'https://pukispukiauskis-pixel.github.io/KalvioSamata/',
+      );
+      expect(
+        SupabaseConfig.resolveOAuthRedirectUrl(
+          isWeb: true,
+          webBaseUri: Uri.parse('http://localhost:8080'),
+        ),
+        'http://localhost:8080/',
+      );
+    },
+  );
+
+  testWidgets(
+    'Android deep-link OAuth return refreshes SettingsScreen and runs first sync preserving local estimates',
+    (WidgetTester tester) async {
+      final backend = _FakeCloudSyncBackend()..deferSignInUntilCallback = true;
+      SupabaseSyncService.instance.setBackendForTest(backend);
+
+      // Local phone estimate created before signing in
+      final now = DateTime.now().toUtc();
+      await EstimateStorage().upsertEstimate(
+        Estimate(
+          id: 'est_local_phone_oauth',
+          title: 'Telefono varteliai 1.1 x 1.8 m',
+          createdAt: now,
+          updatedAt: now,
+          metals: const [],
+          laborCost: 220.0,
+        ),
+      );
+
+      // Remote cloud settings already exist from PC
+      backend.workspaceDocs[SupabaseSyncService.docKeySettings] =
+          CloudWorkspaceDoc(
+        docKey: SupabaseSyncService.docKeySettings,
+        payload: {
+          ...SettingsService.exportForSync(),
+          'businessName': 'Kalvystės Studija UAB',
+        },
+        updatedAt: now.add(const Duration(minutes: 2)),
+      );
+
+      await tester.pumpWidget(
+        const KalvioSamataApp(enableAutoUpdateCheck: false),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Nustatymai').first);
+      await tester.pumpAndSettle();
+
+      // Tap "Prisijungti su Google" -> launches external browser, not signed in yet
+      await tester.tap(find.text('Prisijungti su Google'));
+      await tester.pumpAndSettle();
+      expect(find.text('Prisijungti su Google'), findsOneWidget);
+
+      // Simulate returning via kalviosamata://login-callback -> session captured + resume
+      backend.completeDeferredCallback('user_android_7', 'kalvis@example.com');
+      await SupabaseSyncService.instance.onAppResumed();
+      await tester.pumpAndSettle();
+
+      // SettingsScreen automatically updates without reopening
+      expect(find.text('kalvis@example.com'), findsOneWidget);
+      expect(find.text('● Sinchronizuota'), findsOneWidget);
+
+      // Local phone estimate preserved AND uploaded to cloud
+      final localAfter = await EstimateStorage().loadEstimates();
+      expect(
+        localAfter.any((e) => e.id == 'est_local_phone_oauth'),
+        isTrue,
+      );
+      expect(backend.estimates['est_local_phone_oauth']?.deleted, isFalse);
+
+      // Remote business name pulled and reloaded into SettingsScreen
+      final reloaded = await SettingsService.loadAllSettings();
+      expect(reloaded.businessName, 'Kalvystės Studija UAB');
+    },
+  );
 }
 
 class _FakeCloudSyncBackend implements CloudSyncBackend {
   String? _uid;
   String? _email;
   bool throwOffline = false;
+  bool deferSignInUntilCallback = false;
 
   final Map<String, CloudEstimateRow> estimates = {};
   final Map<String, CloudTrackingRow> tracking = {};
@@ -4076,6 +4174,11 @@ class _FakeCloudSyncBackend implements CloudSyncBackend {
   @override
   String? get currentUserEmail => _email;
 
+  void completeDeferredCallback(String uid, String email) {
+    _uid = uid;
+    _email = email;
+  }
+
   void _checkOnline() {
     if (throwOffline) {
       throw const SocketException('No internet');
@@ -4085,6 +4188,9 @@ class _FakeCloudSyncBackend implements CloudSyncBackend {
   @override
   Future<void> signInWithGoogle() async {
     _checkOnline();
+    if (deferSignInUntilCallback) {
+      return;
+    }
     _uid = 'user_google_123';
     _email = 'kalvis@example.com';
   }

@@ -99,9 +99,8 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed &&
-        SupabaseSyncService.instance.isSignedIn) {
-      unawaited(SupabaseSyncService.instance.syncNow());
+    if (state == AppLifecycleState.resumed) {
+      unawaited(SupabaseSyncService.instance.onAppResumed());
     }
   }
 

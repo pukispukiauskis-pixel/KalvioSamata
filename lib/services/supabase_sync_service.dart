@@ -147,7 +147,9 @@ class _SupabaseCloudBackend implements CloudSyncBackend {
   Future<void> signInWithGoogle() async {
     await _client.auth.signInWithOAuth(
       OAuthProvider.google,
-      redirectTo: SupabaseConfig.oauthRedirectUrl,
+      redirectTo: kIsWeb
+          ? SupabaseConfig.webRedirectUrl
+          : SupabaseConfig.mobileRedirectUrl,
       authScreenLaunchMode: kIsWeb
           ? LaunchMode.platformDefault
           : LaunchMode.externalApplication,
@@ -415,6 +417,9 @@ class SupabaseSyncService {
       await Supabase.initialize(
         url: SupabaseConfig.url,
         anonKey: SupabaseConfig.anonKey,
+        authOptions: const FlutterAuthClientOptions(
+          authFlowType: AuthFlowType.pkce,
+        ),
       );
       final client = Supabase.instance.client;
       _backend = _SupabaseCloudBackend(client);
@@ -424,11 +429,15 @@ class SupabaseSyncService {
       _authSub?.cancel();
       _authSub = client.auth.onAuthStateChange.listen((authState) {
         final event = authState.event;
-        _refreshAuthStateFromBackend();
+        final sessionUser = authState.session?.user;
+        _refreshAuthStateFromBackend(
+          overrideUserId: sessionUser?.id,
+          overrideUserEmail: sessionUser?.email,
+        );
         if (event == AuthChangeEvent.signedIn ||
             event == AuthChangeEvent.initialSession ||
             event == AuthChangeEvent.tokenRefreshed) {
-          final uid = _backend?.currentUserId;
+          final uid = sessionUser?.id ?? _backend?.currentUserId;
           if (uid != null && uid.isNotEmpty) {
             _backend?.startRealtime(uid, _onRealtimeRemoteEvent);
             unawaited(syncNow());
@@ -468,9 +477,12 @@ class SupabaseSyncService {
     stateNotifier.value = const CloudSyncState();
   }
 
-  void _refreshAuthStateFromBackend() {
-    final uid = _backend?.currentUserId;
-    final email = _backend?.currentUserEmail;
+  void _refreshAuthStateFromBackend({
+    String? overrideUserId,
+    String? overrideUserEmail,
+  }) {
+    final uid = overrideUserId ?? _backend?.currentUserId;
+    final email = overrideUserEmail ?? _backend?.currentUserEmail;
     if (uid != null && uid.isNotEmpty) {
       final prev = stateNotifier.value;
       stateNotifier.value = prev.copyWith(
@@ -486,6 +498,20 @@ class SupabaseSyncService {
         isSignedIn: false,
         status: CloudSyncStatus.signedOut,
       );
+    }
+  }
+
+  /// Called when the app returns to foreground (e.g. after Android external
+  /// browser OAuth callback `kalviosamata://login-callback`).
+  Future<void> onAppResumed() async {
+    final wasSignedIn = isSignedIn;
+    _refreshAuthStateFromBackend();
+    final uid = _backend?.currentUserId;
+    if (uid != null && uid.isNotEmpty) {
+      if (!wasSignedIn) {
+        _backend?.startRealtime(uid, _onRealtimeRemoteEvent);
+      }
+      await syncNow();
     }
   }
 

@@ -41,20 +41,34 @@ class SupabaseConfig {
 
   static bool get isConfigured => url.isNotEmpty && anonKey.isNotEmpty;
 
-  /// Deep-link scheme for Android & Desktop OAuth callback.
-  static const String mobileRedirectUrl =
-      'lt.kalviosamata.app://login-callback/';
+  /// Deep-link scheme for Android APK OAuth callback.
+  /// Must match `<data android:scheme="kalviosamata" android:host="login-callback" />`
+  /// in `android/app/src/main/AndroidManifest.xml` and Supabase Dashboard Redirect URLs.
+  static const String mobileRedirectUrl = 'kalviosamata://login-callback';
 
-  /// Dynamic OAuth redirect URL:
-  /// - Web: uses current origin + base path (`Uri.base.origin + Uri.base.path`,
-  ///   so both GitHub Pages `/KalvioSamata/` and root domains/localhost work seamlessly)
-  /// - Android / Desktop: uses custom deep link `lt.kalviosamata.app://login-callback/`
-  static String get oauthRedirectUrl {
-    if (!kIsWeb) {
+  /// Dynamic Web redirect URL using current origin + base path
+  /// (so both GitHub Pages `/KalvioSamata/` and root domains/localhost work seamlessly).
+  static String webRedirectUrlFor(Uri baseUri) {
+    final path = baseUri.path;
+    final cleanPath = path.isEmpty ? '/' : path;
+    return '${baseUri.origin}$cleanPath';
+  }
+
+  static String get webRedirectUrl => webRedirectUrlFor(Uri.base);
+
+  /// Resolves the appropriate OAuth `redirectTo` URL for Web vs Android/Mobile.
+  static String resolveOAuthRedirectUrl({
+    required bool isWeb,
+    Uri? webBaseUri,
+  }) {
+    if (!isWeb) {
       return mobileRedirectUrl;
     }
-    final path = Uri.base.path;
-    final cleanPath = path.isEmpty ? '/' : path;
-    return '${Uri.base.origin}$cleanPath';
+    return webRedirectUrlFor(webBaseUri ?? Uri.base);
   }
+
+  /// Platform-aware OAuth redirect URL:
+  /// - Web (`kIsWeb`): `Uri.base.origin + Uri.base.path`
+  /// - Android APK (`!kIsWeb`): `kalviosamata://login-callback`
+  static String get oauthRedirectUrl => resolveOAuthRedirectUrl(isWeb: kIsWeb);
 }

@@ -71,15 +71,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _obscureAnthropicKey = true;
   bool _obscureFalKey = true;
   bool _isLoading = true;
+  DateTime? _lastObservedSyncAt;
 
   @override
   void initState() {
     super.initState();
+    _lastObservedSyncAt =
+        SupabaseSyncService.instance.stateNotifier.value.lastSyncedAt;
+    SupabaseSyncService.instance.stateNotifier.addListener(_onCloudSyncChanged);
     _loadSettings();
+  }
+
+  void _onCloudSyncChanged() {
+    final syncState = SupabaseSyncService.instance.stateNotifier.value;
+    if (syncState.status == CloudSyncStatus.synced &&
+        syncState.lastSyncedAt != null &&
+        syncState.lastSyncedAt != _lastObservedSyncAt) {
+      _lastObservedSyncAt = syncState.lastSyncedAt;
+      _loadSettings();
+    }
   }
 
   @override
   void dispose() {
+    SupabaseSyncService.instance.stateNotifier
+        .removeListener(_onCloudSyncChanged);
     _geminiKeyController.dispose();
     _geminiAnalysisModelController.dispose();
     _openaiKeyController.dispose();
