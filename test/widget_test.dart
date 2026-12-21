@@ -4238,14 +4238,14 @@ void main() {
       );
       final jpegBytes = Uint8List.fromList(img.encodeJpg(sampleImg, quality: 85));
 
-      final tmpDir = await Directory.systemTemp.createTemp('kalvio_img_sync_');
-      addTearDown(() async {
-        if (await tmpDir.exists()) {
-          await tmpDir.delete(recursive: true);
+      final tmpDir = Directory.systemTemp.createTempSync('kalvio_img_sync_');
+      addTearDown(() {
+        if (tmpDir.existsSync()) {
+          tmpDir.deleteSync(recursive: true);
         }
       });
       final phonePhotoFile = File('${tmpDir.path}/gate_phone.jpg');
-      await phonePhotoFile.writeAsBytes(jpegBytes, flush: true);
+      phonePhotoFile.writeAsBytesSync(jpegBytes, flush: true);
 
       // Existing estimate on phone has ONLY local path (no imageBase64 yet)
       final t1 = DateTime.now().toUtc().subtract(const Duration(minutes: 10));
@@ -4258,34 +4258,70 @@ void main() {
         laborCost: 650.0,
         aiVisualizationPath: phonePhotoFile.path,
       );
-      await EstimateStorage().upsertEstimate(oldPhoneEst);
-
-      // Cloud already had the old version without imageBase64
-      backend.estimates['est_photo_sync_1'] = CloudEstimateRow(
-        id: 'est_photo_sync_1',
-        payload: oldPhoneEst.toJson(),
-        updatedAt: t1,
-      );
 
       // 2. Phone signs in and syncs -> auto-backfills imageBase64 and uploads to cloud
-      await SupabaseSyncService.instance.signInWithGoogle();
-      final uploadedRow = backend.estimates['est_photo_sync_1'];
+      //    (wrapped in runAsync because File.readAsBytes uses real dart:io I/O)
+      CloudEstimateRow? uploadedRow;
+      Uint8List? resolvedBytes;
+      late Estimate windowsEstimate;
+      late Uint8List pdfWithoutImg;
+      late Uint8List pdfWithImg;
+
+      await tester.runAsync(() async {
+        await EstimateStorage().upsertEstimate(oldPhoneEst);
+
+        // Cloud already had the old version without imageBase64
+        backend.estimates['est_photo_sync_1'] = CloudEstimateRow(
+          id: 'est_photo_sync_1',
+          payload: oldPhoneEst.toJson(),
+          updatedAt: t1,
+        );
+
+        await SupabaseSyncService.instance.signInWithGoogle();
+        uploadedRow = backend.estimates['est_photo_sync_1'];
+
+        // 3. Simulate Windows PC opening the synced estimate (Android path does NOT exist on PC!)
+        windowsEstimate = Estimate.fromJson(uploadedRow!.payload).copyWith(
+          aiVisualizationPath:
+              '/data/user/0/lt.kalviosamata.app/missing_on_pc.jpg',
+        );
+
+        resolvedBytes = await ProjectMediaService.resolveEstimateImageBytes(
+          localPath: windowsEstimate.aiVisualizationPath,
+          base64Data: windowsEstimate.imageBase64,
+        );
+
+        // 5. Generate PDF with resolved imageBase64 bytes -> larger PDF with embedded MemoryImage
+        pdfWithoutImg = await PdfProposalService.generateProposalPdf(
+          estimate: windowsEstimate,
+          settings: const AiSettings(businessName: 'Kalvio Dirbtuvės'),
+          options: PdfProposalOptions(
+            includeAiPhoto: false,
+            includeBlueprint: false,
+            includePricing: true,
+            issueDate: DateTime(2026, 12, 21),
+          ),
+        );
+        pdfWithImg = await PdfProposalService.generateProposalPdf(
+          estimate: windowsEstimate,
+          settings: const AiSettings(businessName: 'Kalvio Dirbtuvės'),
+          options: PdfProposalOptions(
+            includeAiPhoto: true,
+            includeBlueprint: false,
+            includePricing: true,
+            aiPhotoBytes: resolvedBytes,
+            issueDate: DateTime(2026, 12, 21),
+          ),
+        );
+      });
+
       expect(uploadedRow, isNotNull);
       final syncedBase64 = uploadedRow!.payload['imageBase64'] as String?;
       expect(syncedBase64, isNotNull);
       expect(syncedBase64!.isNotEmpty, isTrue);
-
-      // 3. Simulate Windows PC opening the synced estimate (Android local path does NOT exist on PC!)
-      final windowsEstimate = Estimate.fromJson(uploadedRow.payload).copyWith(
-        aiVisualizationPath: '/data/user/0/lt.kalviosamata.app/missing_on_pc.jpg',
-      );
-
-      final resolvedBytes = await ProjectMediaService.resolveEstimateImageBytes(
-        localPath: windowsEstimate.aiVisualizationPath,
-        base64Data: windowsEstimate.imageBase64,
-      );
       expect(resolvedBytes, isNotNull);
       expect(resolvedBytes!.length, greaterThan(200));
+      expect(pdfWithImg.length, greaterThan(pdfWithoutImg.length));
 
       // 4. Open SamataEditorScreen on Windows -> renders synced photo preview from imageBase64
       await tester.pumpWidget(
@@ -4293,32 +4329,9 @@ void main() {
           home: SamataEditorScreen(initialEstimate: windowsEstimate),
         ),
       );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('estimate_photo_preview')), findsOneWidget);
-
-      // 5. Generate PDF with resolved imageBase64 bytes -> larger PDF with embedded MemoryImage
-      final pdfWithoutImg = await PdfProposalService.generateProposalPdf(
-        estimate: windowsEstimate,
-        settings: const AiSettings(businessName: 'Kalvio Dirbtuvės'),
-        options: PdfProposalOptions(
-          includeAiPhoto: false,
-          includeBlueprint: false,
-          includePricing: true,
-          issueDate: DateTime(2026, 12, 21),
-        ),
-      );
-      final pdfWithImg = await PdfProposalService.generateProposalPdf(
-        estimate: windowsEstimate,
-        settings: const AiSettings(businessName: 'Kalvio Dirbtuvės'),
-        options: PdfProposalOptions(
-          includeAiPhoto: true,
-          includeBlueprint: false,
-          includePricing: true,
-          aiPhotoBytes: resolvedBytes,
-          issueDate: DateTime(2026, 12, 21),
-        ),
-      );
-      expect(pdfWithImg.length, greaterThan(pdfWithoutImg.length));
     },
   );
 }
