@@ -1280,18 +1280,6 @@ class _MetalPickerSheetState extends State<_MetalPickerSheet> {
     }
   }
 
-  Future<void> _loadPreviewPhoto(Estimate estimate) async {
-    final bytes = await ProjectMediaService.resolveEstimateImageBytes(
-      localPath: estimate.aiVisualizationPath,
-      base64Data: estimate.imageBase64,
-    );
-    if (mounted && bytes != null && bytes.isNotEmpty) {
-      setState(() {
-        _previewPhotoBytes = bytes;
-      });
-    }
-  }
-
   @override
   void dispose() {
     _searchController.dispose();
