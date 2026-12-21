@@ -11,7 +11,9 @@ import '../services/offcuts_store.dart';
 import '../services/settings_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/formatters.dart';
+import '../utils/responsive.dart';
 import '../widgets/app_version_badge.dart';
+import '../widgets/cutting_part_map.dart';
 import 'irankiai_screen.dart';
 
 class PjovimoZiniarastisScreen extends StatefulWidget {
@@ -1117,6 +1119,8 @@ class _PjovimoZiniarastisScreenState extends State<PjovimoZiniarastisScreen> {
                       ),
                       _CuttingSchemeTab(
                         result: result,
+                        gateType: _gateType,
+                        jointType: _jointType,
                         completedBarKeys: _completedBarKeys,
                         savedRemainderBarKeys: _savedRemainderBarKeys,
                         onToggleBar: _toggleBarCompleted,
@@ -1512,9 +1516,11 @@ class _PurchaseListTab extends StatelessWidget {
   }
 }
 
-class _CuttingSchemeTab extends StatelessWidget {
+class _CuttingSchemeTab extends StatefulWidget {
   const _CuttingSchemeTab({
     required this.result,
+    required this.gateType,
+    required this.jointType,
     required this.completedBarKeys,
     required this.savedRemainderBarKeys,
     required this.onToggleBar,
@@ -1523,6 +1529,8 @@ class _CuttingSchemeTab extends StatelessWidget {
   });
 
   final CuttingOptimizationResult result;
+  final GateCuttingType gateType;
+  final FrameJointType jointType;
   final Set<String> completedBarKeys;
   final Set<String> savedRemainderBarKeys;
   final void Function(ProfileCuttingPlan profile, StockBarPlan bar) onToggleBar;
@@ -1530,30 +1538,52 @@ class _CuttingSchemeTab extends StatelessWidget {
       onSaveRemainder;
   final VoidCallback onAddCut;
 
-  static Color _segmentColor(CutPartCategory category, bool spliced, int idx) {
-    if (spliced) {
-      return const Color(0xFFEF4444);
+  @override
+  State<_CuttingSchemeTab> createState() => _CuttingSchemeTabState();
+}
+
+class _CuttingSchemeTabState extends State<_CuttingSchemeTab> {
+  String? _hoveredCode;
+  double? _hoveredLengthMeters;
+  String? _lockedCode;
+  double? _lockedLengthMeters;
+  bool _mobileMapExpanded = false;
+
+  void _setHover(String? code, [double? specificLength]) {
+    if (_hoveredCode == code && _hoveredLengthMeters == specificLength) {
+      return;
     }
-    switch (category) {
-      case CutPartCategory.frame:
-        return idx.isEven ? const Color(0xFFF59E0B) : const Color(0xFFD97706);
-      case CutPartCategory.verticalBar:
-        return idx.isEven ? const Color(0xFF38BDF8) : const Color(0xFF0284C7);
-      case CutPartCategory.underArchStrip:
-        return const Color(0xFF14B8A6);
-      case CutPartCategory.rail:
-        return const Color(0xFFFB923C);
-      case CutPartCategory.ornamentBlank:
-        return idx.isEven ? const Color(0xFFA855F7) : const Color(0xFF9333EA);
-      case CutPartCategory.custom:
-      case CutPartCategory.manual:
-        return idx.isEven ? const Color(0xFF22C55E) : const Color(0xFF16A34A);
-    }
+    setState(() {
+      _hoveredCode = code;
+      _hoveredLengthMeters = specificLength;
+    });
+  }
+
+  void _toggleLock(String code, [double? specificLength]) {
+    setState(() {
+      if (_lockedCode == code &&
+          (_lockedLengthMeters == specificLength || specificLength == null)) {
+        _lockedCode = null;
+        _lockedLengthMeters = null;
+      } else {
+        _lockedCode = code;
+        _lockedLengthMeters = specificLength;
+      }
+    });
+  }
+
+  void _clearSelection() {
+    setState(() {
+      _hoveredCode = null;
+      _hoveredLengthMeters = null;
+      _lockedCode = null;
+      _lockedLengthMeters = null;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
-    if (result.profiles.isEmpty) {
+    if (widget.result.profiles.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -1577,7 +1607,7 @@ class _CuttingSchemeTab extends StatelessWidget {
               ),
               const SizedBox(height: 14),
               FilledButton(
-                onPressed: onAddCut,
+                onPressed: widget.onAddCut,
                 child: const Text('+ Pridėti atkarpą'),
               ),
             ],
@@ -1586,10 +1616,153 @@ class _CuttingSchemeTab extends StatelessWidget {
       );
     }
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 26),
+    final partIndex = CuttingPartMapIndex.fromResult(
+      widget.result,
+      jointType: widget.jointType,
+    );
+    final desktop = isDesktopLayout(context);
+
+    // Clear stale selection if a code disappeared after editing cuts
+    final effectiveLocked =
+        (_lockedCode != null && partIndex.byCode.containsKey(_lockedCode))
+            ? _lockedCode
+            : null;
+    final effectiveHovered =
+        (_hoveredCode != null && partIndex.byCode.containsKey(_hoveredCode))
+            ? _hoveredCode
+            : null;
+    final activeCode = effectiveHovered ?? effectiveLocked;
+    final activeSpecificLength = effectiveHovered != null
+        ? _hoveredLengthMeters
+        : _lockedLengthMeters;
+    final activeItem =
+        activeCode != null ? partIndex.byCode[activeCode] : null;
+
+    final barsList = ListView(
+      padding: EdgeInsets.fromLTRB(16, 14, desktop ? 12 : 16, 26),
       children: [
-        for (final profile in result.profiles) ...[
+        // Mobile (< 900px): compact collapsible Gate Parts Map card above bars
+        if (!desktop && partIndex.items.isNotEmpty) ...[
+          Container(
+            key: const Key('gate_parts_map_mobile_card'),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: activeItem != null
+                    ? activeItem.color.withValues(alpha: 0.7)
+                    : AppColors.border,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                InkWell(
+                  onTap: () {
+                    setState(() {
+                      _mobileMapExpanded = !_mobileMapExpanded;
+                    });
+                  },
+                  borderRadius: BorderRadius.circular(14),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.map_outlined,
+                              size: 17,
+                              color: AppColors.accent,
+                            ),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'Vartų detalių žemėlapis',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                            if (!_mobileMapExpanded)
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  for (final item in partIndex.items.take(5))
+                                    Container(
+                                      width: 18,
+                                      height: 18,
+                                      margin: const EdgeInsets.only(right: 3),
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        color: item.color,
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: Text(
+                                        item.code,
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w900,
+                                          color: Color(0xFF0B0E12),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              _mobileMapExpanded
+                                  ? Icons.expand_less_rounded
+                                  : Icons.expand_more_rounded,
+                              color: AppColors.accent,
+                            ),
+                          ],
+                        ),
+                        if (!_mobileMapExpanded && activeItem != null) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            activeItem.selectionSummary(
+                              specificLengthMeters: activeSpecificLength,
+                            ),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w800,
+                              color: activeItem.color,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                if (_mobileMapExpanded)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                    child: GatePartsMapPanel(
+                      partIndex: partIndex,
+                      gateType: widget.gateType,
+                      activeCode: activeCode,
+                      lockedCode: effectiveLocked,
+                      activeSpecificLengthMeters: activeSpecificLength,
+                      onHoverCode: (code) => _setHover(code),
+                      onToggleLockCode: (code) => _toggleLock(code),
+                      onClearSelection: _clearSelection,
+                      isDesktopPanel: false,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+
+        for (final profile in widget.result.profiles) ...[
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Row(
@@ -1620,16 +1793,50 @@ class _CuttingSchemeTab extends StatelessWidget {
           for (final bar in profile.bars) ...[
             _StockBarCard(
               bar: bar,
-              completed: completedBarKeys.contains(bar.barKey),
-              isRemainderSaved: savedRemainderBarKeys.contains(bar.barKey),
-              onToggle: () => onToggleBar(profile, bar),
-              onSaveRemainder: () => onSaveRemainder(profile, bar),
-              colorResolver: _segmentColor,
+              partIndex: partIndex,
+              activeCode: activeCode,
+              completed: widget.completedBarKeys.contains(bar.barKey),
+              isRemainderSaved:
+                  widget.savedRemainderBarKeys.contains(bar.barKey),
+              onToggle: () => widget.onToggleBar(profile, bar),
+              onSaveRemainder: () => widget.onSaveRemainder(profile, bar),
+              onHoverPiece: (code, len) => _setHover(code, len),
+              onTapPiece: (code, len) => _toggleLock(code, len),
             ),
             const SizedBox(height: 10),
           ],
           const SizedBox(height: 8),
         ],
+      ],
+    );
+
+    if (!desktop) {
+      return barsList;
+    }
+
+    // Desktop (>= 900px): Left cutting bars + Right sticky "VARTŲ DETALIŲ ŽEMĖLAPIS"
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: barsList),
+        SizedBox(
+          width: 364,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(4, 14, 16, 26),
+            child: GatePartsMapPanel(
+              key: const Key('gate_parts_map_desktop_panel'),
+              partIndex: partIndex,
+              gateType: widget.gateType,
+              activeCode: activeCode,
+              lockedCode: effectiveLocked,
+              activeSpecificLengthMeters: activeSpecificLength,
+              onHoverCode: (code) => _setHover(code),
+              onToggleLockCode: (code) => _toggleLock(code),
+              onClearSelection: _clearSelection,
+              isDesktopPanel: true,
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -1638,19 +1845,25 @@ class _CuttingSchemeTab extends StatelessWidget {
 class _StockBarCard extends StatelessWidget {
   const _StockBarCard({
     required this.bar,
+    required this.partIndex,
+    required this.activeCode,
     required this.completed,
     required this.isRemainderSaved,
     required this.onToggle,
     required this.onSaveRemainder,
-    required this.colorResolver,
+    required this.onHoverPiece,
+    required this.onTapPiece,
   });
 
   final StockBarPlan bar;
+  final CuttingPartMapIndex partIndex;
+  final String? activeCode;
   final bool completed;
   final bool isRemainderSaved;
   final VoidCallback onToggle;
   final VoidCallback onSaveRemainder;
-  final Color Function(CutPartCategory, bool, int) colorResolver;
+  final void Function(String? code, double? lengthMeters) onHoverPiece;
+  final void Function(String code, double lengthMeters) onTapPiece;
 
   @override
   Widget build(BuildContext context) {
@@ -1806,42 +2019,146 @@ class _StockBarCard extends StatelessWidget {
               ],
               const SizedBox(height: 8),
 
-              // Proportional color-coded horizontal cutting bar
+              // Proportional color-coded & letter-coded horizontal cutting bar
               ClipRRect(
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: BorderRadius.circular(10),
                 child: Container(
-                  height: 30,
+                  height: 44,
                   color: const Color(0xFF11151B),
                   child: Row(
                     children: [
                       for (int i = 0; i < bar.cuts.length; i++) ...[
-                        Expanded(
-                          flex: (bar.cuts[i].lengthMeters / stock * 1000)
-                              .round()
-                              .clamp(1, 1000),
-                          child: Container(
-                            alignment: Alignment.center,
-                            margin: const EdgeInsets.only(right: 1.5),
-                            padding: const EdgeInsets.symmetric(horizontal: 2),
-                            color: colorResolver(
-                              bar.cuts[i].category,
-                              bar.cuts[i].requiresSplice,
-                              i,
-                            ),
-                            child: Text(
-                              formatDecimal(
-                                bar.cuts[i].lengthMeters,
-                                decimals: 3,
+                        Builder(
+                          builder: (context) {
+                            final piece = bar.cuts[i];
+                            final legend = partIndex.lookupPiece(piece);
+                            final code = legend?.code ?? '?';
+                            final angle = legend?.cutAngleLabel ?? '∠ 90°';
+                            final baseColor = piece.requiresSplice
+                                ? const Color(0xFFEF4444)
+                                : (legend?.color ?? AppColors.accent);
+                            final isHighlighted =
+                                activeCode != null && activeCode == code;
+                            final isDimmed =
+                                activeCode != null && activeCode != code;
+                            final lengthText = formatDecimal(
+                              piece.lengthMeters,
+                              decimals: 3,
+                            );
+
+                            return Expanded(
+                              flex: (piece.lengthMeters / stock * 1000)
+                                  .round()
+                                  .clamp(1, 1000),
+                              child: MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                onEnter: (_) => onHoverPiece(
+                                  code,
+                                  piece.lengthMeters,
+                                ),
+                                onExit: (_) => onHoverPiece(null, null),
+                                child: GestureDetector(
+                                  onTap: () =>
+                                      onTapPiece(code, piece.lengthMeters),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 120),
+                                    alignment: Alignment.center,
+                                    margin: const EdgeInsets.only(right: 2),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 3,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: isDimmed
+                                          ? baseColor.withValues(alpha: 0.28)
+                                          : baseColor,
+                                      border: isHighlighted
+                                          ? Border.all(
+                                              color: Colors.white,
+                                              width: 2.0,
+                                            )
+                                          : null,
+                                    ),
+                                    child: LayoutBuilder(
+                                      builder: (context, segConstraints) {
+                                        final w = segConstraints.maxWidth;
+                                        if (w >= 72) {
+                                          return Column(
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.center,
+                                            children: [
+                                              Text(
+                                                '$code · $lengthText m',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.clip,
+                                                style: const TextStyle(
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w900,
+                                                  color: Color(0xFF0B0E12),
+                                                  height: 1.15,
+                                                ),
+                                              ),
+                                              Text(
+                                                angle,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.clip,
+                                                style: TextStyle(
+                                                  fontSize: 9,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: const Color(0xFF0B0E12)
+                                                      .withValues(alpha: 0.78),
+                                                  height: 1.1,
+                                                ),
+                                              ),
+                                            ],
+                                          );
+                                        }
+                                        if (w >= 34) {
+                                          return Column(
+                                            mainAxisAlignment:
+                                                MainAxisAlignment.center,
+                                            children: [
+                                              Text(
+                                                code,
+                                                maxLines: 1,
+                                                style: const TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w900,
+                                                  color: Color(0xFF0B0E12),
+                                                  height: 1.1,
+                                                ),
+                                              ),
+                                              Text(
+                                                angle,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.clip,
+                                                style: TextStyle(
+                                                  fontSize: 8.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: const Color(0xFF0B0E12)
+                                                      .withValues(alpha: 0.78),
+                                                  height: 1.05,
+                                                ),
+                                              ),
+                                            ],
+                                          );
+                                        }
+                                        return Text(
+                                          code,
+                                          maxLines: 1,
+                                          style: const TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w900,
+                                            color: Color(0xFF0B0E12),
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ),
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.clip,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w800,
-                                color: Color(0xFF0B0E12),
-                              ),
-                            ),
-                          ),
+                            );
+                          },
                         ),
                       ],
                       if (bar.remainderMeters > 0.005)
@@ -1875,54 +2192,102 @@ class _StockBarCard extends StatelessWidget {
               ),
               const SizedBox(height: 8),
 
-              // Detailed labeled cut tags below the bar
+              // Detailed letter-coded & angle-coded cut pills below the bar
               Wrap(
                 spacing: 6,
                 runSpacing: 5,
                 children: [
                   for (int i = 0; i < bar.cuts.length; i++)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 7,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.surfaceElevated,
-                        borderRadius: BorderRadius.circular(7),
-                        border: Border.all(
-                          color: colorResolver(
-                            bar.cuts[i].category,
-                            bar.cuts[i].requiresSplice,
-                            i,
-                          ).withAlpha(140),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              color: colorResolver(
-                                bar.cuts[i].category,
-                                bar.cuts[i].requiresSplice,
-                                i,
+                    Builder(
+                      builder: (context) {
+                        final piece = bar.cuts[i];
+                        final legend = partIndex.lookupPiece(piece);
+                        final code = legend?.code ?? '?';
+                        final angle = legend?.cutAngleLabel ?? '∠ 90°';
+                        final baseColor = piece.requiresSplice
+                            ? const Color(0xFFEF4444)
+                            : (legend?.color ?? AppColors.accent);
+                        final isHighlighted =
+                            activeCode != null && activeCode == code;
+                        final isDimmed =
+                            activeCode != null && activeCode != code;
+
+                        return MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          onEnter: (_) => onHoverPiece(
+                            code,
+                            piece.lengthMeters,
+                          ),
+                          onExit: (_) => onHoverPiece(null, null),
+                          child: InkWell(
+                            onTap: () => onTapPiece(code, piece.lengthMeters),
+                            borderRadius: BorderRadius.circular(8),
+                            child: AnimatedOpacity(
+                              duration: const Duration(milliseconds: 120),
+                              opacity: isDimmed ? 0.42 : 1.0,
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 120),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: isHighlighted
+                                      ? baseColor.withValues(alpha: 0.22)
+                                      : AppColors.surfaceElevated,
+                                  borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: isHighlighted
+                                        ? baseColor
+                                        : baseColor.withAlpha(150),
+                                    width: isHighlighted ? 1.4 : 1.0,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 1,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: baseColor,
+                                        borderRadius: BorderRadius.circular(5),
+                                      ),
+                                      child: Text(
+                                        code,
+                                        style: const TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w900,
+                                          color: Color(0xFF0B0E12),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      '${formatDecimal(piece.lengthMeters, decimals: 3)} m (${piece.label})',
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppColors.textPrimary,
+                                      ),
+                                    ),
+                                    Text(
+                                      ' · $angle',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                        color: baseColor,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                              shape: BoxShape.circle,
                             ),
                           ),
-                          const SizedBox(width: 5),
-                          Text(
-                            '${formatDecimal(bar.cuts[i].lengthMeters, decimals: 3)} m (${bar.cuts[i].label})',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
                 ],
               ),

@@ -45,6 +45,7 @@ import 'package:kalvio_samata/services/settings_service.dart';
 import 'package:kalvio_samata/services/supabase_sync_service.dart';
 import 'package:kalvio_samata/services/windows_oauth_server.dart';
 import 'package:kalvio_samata/services/workshop_calculators.dart';
+import 'package:kalvio_samata/widgets/cutting_part_map.dart';
 import 'package:kalvio_samata/widgets/blueprint_mode_picker_sheet.dart';
 import 'package:kalvio_samata/widgets/ornament_painter.dart';
 import 'package:kalvio_samata/widgets/update_dialog.dart';
@@ -4332,6 +4333,171 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('estimate_photo_preview')), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Pjovimo schema displays letter/color coded bars, angles, sticky Desktop Gate Parts Map, interactive selection, and Mobile collapsible map',
+    (WidgetTester tester) async {
+      await MetalsStore.instance.ensureLoaded();
+      final now = DateTime(2026, 12, 21);
+      final estimate = Estimate(
+        id: 'est_cut_map_1',
+        title: 'Dvivėriai vartai 4.0 x 1.8 m',
+        createdAt: now,
+        updatedAt: now,
+        metals: const [
+          EstimateMetalLine(
+            metalId: 'tube_60x40x2',
+            name: 'Vamzdis 60x40x2',
+            weightPerUnitKg: 2.93,
+            pricePerUnitEur: 3.81,
+            unit: QuantityUnit.meters,
+            quantity: 20.0,
+          ),
+          EstimateMetalLine(
+            metalId: 'solid_bar_12x12',
+            name: 'Kvadratas 12x12',
+            weightPerUnitKg: 1.13,
+            pricePerUnitEur: 1.47,
+            unit: QuantityUnit.meters,
+            quantity: 12.0,
+          ),
+        ],
+        cutParts: const [
+          CutPartSpec(
+            id: 'c1',
+            metalId: 'tube_60x40x2',
+            metalName: 'Vamzdis 60x40x2',
+            lengthMeters: 2.050,
+            label: 'Viršutinė arka',
+            quantity: 2,
+            category: CutPartCategory.frame,
+            role: CutPartRole.arch,
+          ),
+          CutPartSpec(
+            id: 'c2',
+            metalId: 'tube_60x40x2',
+            metalName: 'Vamzdis 60x40x2',
+            lengthMeters: 1.885,
+            label: 'Rėmo apačia',
+            quantity: 2,
+            category: CutPartCategory.frame,
+            role: CutPartRole.frameHorizontal,
+          ),
+          CutPartSpec(
+            id: 'c3',
+            metalId: 'tube_60x40x2',
+            metalName: 'Vamzdis 60x40x2',
+            lengthMeters: 1.800,
+            label: 'Rėmo šonas',
+            quantity: 4,
+            category: CutPartCategory.frame,
+            role: CutPartRole.frameVertical,
+          ),
+          CutPartSpec(
+            id: 'c4',
+            metalId: 'tube_60x40x2',
+            metalName: 'Vamzdis 60x40x2',
+            lengthMeters: 1.885,
+            label: 'Vidurio skersinis',
+            quantity: 2,
+            category: CutPartCategory.underArchStrip,
+            role: CutPartRole.crossbar,
+          ),
+          CutPartSpec(
+            id: 'c5',
+            metalId: 'solid_bar_12x12',
+            metalName: 'Kvadratas 12x12',
+            lengthMeters: 1.450,
+            label: 'Strypas',
+            quantity: 8,
+            category: CutPartCategory.verticalBar,
+            role: CutPartRole.verticalBar,
+          ),
+        ],
+      );
+
+      // Verify deterministic A/B/C/D/E letter & color assignment
+      final opt90 = CuttingOptimizer.optimize(
+        estimate: estimate,
+        store: MetalsStore.instance,
+        cutParts: estimate.cutParts,
+        ornamentSpecs: const [],
+        stockLengthMeters: 6.0,
+        kerfMm: 3.0,
+        jointType: FrameJointType.butt90,
+      );
+      final idx90 = CuttingPartMapIndex.fromResult(
+        opt90,
+        jointType: FrameJointType.butt90,
+      );
+      expect(idx90.hasArch, isTrue);
+      expect(idx90.byCode['A']?.zone, GateMapZone.topArch);
+      expect(idx90.byCode['B']?.zone, GateMapZone.frameBottom);
+      expect(idx90.byCode['C']?.zone, GateMapZone.frameSide);
+      expect(idx90.byCode['D']?.zone, GateMapZone.middleCrossbar);
+      expect(idx90.byCode['E']?.zone, GateMapZone.infill);
+      expect(idx90.byCode['B']?.cutAngleLabel, '∠ 90°');
+
+      final idx45 = CuttingPartMapIndex.fromResult(
+        opt90,
+        jointType: FrameJointType.miter45,
+      );
+      expect(idx45.byCode['B']?.cutAngleLabel, '∠ 45°');
+      expect(idx45.byCode['C']?.cutAngleLabel, '∠ 45°');
+      expect(idx45.byCode['E']?.cutAngleLabel, '∠ 90°');
+
+      // 1. Desktop (>= 900px) shows sticky right "VARTŲ DETALIŲ ŽEMĖLAPIS"
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PjovimoZiniarastisScreen(
+            estimate: estimate,
+            persistChanges: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Pjovimo schema'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('gate_parts_map_desktop_panel')),
+        findsOneWidget,
+      );
+      expect(find.text('VARTŲ DETALIŲ ŽEMĖLAPIS'), findsOneWidget);
+      expect(
+        find.text(
+          'Pažymėkite detales markeriu (A, B, C...) pjaudami – lengvas surinkimas',
+        ),
+        findsOneWidget,
+      );
+      expect(find.textContaining('∠ 90°'), findsWidgets);
+
+      // Tap legend row for A -> selection banner lights up with exact summary
+      await tester.tap(find.textContaining('Viršutinė arka —').first);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Pasirinkta: A · Viršutinė arka'),
+        findsOneWidget,
+      );
+
+      // 2. Mobile (< 900px) shows collapsible "Vartų detalių žemėlapis" card above bars
+      tester.view.physicalSize = const Size(800, 600);
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const Key('gate_parts_map_mobile_card')),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Vartų detalių žemėlapis'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('gate_parts_schematic')), findsOneWidget);
     },
   );
 }
