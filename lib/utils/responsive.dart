@@ -17,10 +17,16 @@ class DesktopCenteredBody extends StatelessWidget {
     super.key,
     required this.child,
     this.maxWidth = 900.0,
+    this.shrinkWrapHeight = false,
   });
 
   final Widget child;
   final double maxWidth;
+
+  /// Set to `true` when used inside `Scaffold.bottomNavigationBar` or any
+  /// bounded-height container that should wrap its child's intrinsic height
+  /// instead of expanding to fill the entire screen height.
+  final bool shrinkWrapHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -29,6 +35,7 @@ class DesktopCenteredBody extends StatelessWidget {
     }
     return Align(
       alignment: Alignment.topCenter,
+      heightFactor: shrinkWrapHeight ? 1.0 : null,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth),
         child: child,

@@ -316,6 +316,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        leading: Navigator.of(context).canPop()
+            ? IconButton(
+                tooltip: 'Atgal',
+                icon: const Icon(Icons.arrow_back_rounded),
+                onPressed: () => Navigator.of(context).maybePop(),
+              )
+            : null,
         title: const Text('Nustatymai'),
         actions: const [
           AppVersionBadge(),
@@ -330,7 +337,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 padding: const EdgeInsets.fromLTRB(18, 14, 18, 28),
                 child: DesktopCenteredBody(
                   maxWidth: 900,
+                  shrinkWrapHeight: true,
                   child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                     // -------------------------------------------------------
@@ -946,6 +955,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 top: false,
                 child: DesktopCenteredBody(
                   maxWidth: 900,
+                  shrinkWrapHeight: true,
                   child: SizedBox(
                     width: double.infinity,
                     child: FilledButton.icon(

@@ -971,6 +971,7 @@ class _SamataEditorScreenState extends State<SamataEditorScreen> {
           top: false,
           child: DesktopCenteredBody(
             maxWidth: 900,
+            shrinkWrapHeight: true,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
             child: Column(

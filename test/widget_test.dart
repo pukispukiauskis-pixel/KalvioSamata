@@ -4027,14 +4027,32 @@ void main() {
       expect(find.byKey(const Key('dizainas_desktop_panel')), findsOneWidget);
       expect(find.text('PARAMETRAI IR ELEMENTAI'), findsOneWidget);
 
-      // 5. Open Settings from Sidebar -> cards constrained to <= 900px centered
+      // 5. Open Settings from Sidebar -> full scrollable body visible,
+      //    cards constrained to <= 900px, Save button pinned at bottom, Back button works
       await tester.tap(
         find.descendant(of: sidebar, matching: find.text('Nustatymai')),
       );
       await tester.pumpAndSettle();
       expect(find.text('Sinchronizacija (Debesis)'), findsOneWidget);
+      expect(find.byTooltip('Atgal'), findsOneWidget);
+
+      final scrollSize = tester.getSize(find.byType(SingleChildScrollView).first);
+      expect(scrollSize.height, greaterThan(400.0));
+
+      final syncPos = tester.getTopLeft(find.text('Sinchronizacija (Debesis)'));
+      expect(syncPos.dy, greaterThan(50.0));
+      expect(syncPos.dy, lessThan(400.0));
+
+      final saveBtnPos = tester.getTopLeft(find.text('Išsaugoti'));
+      expect(saveBtnPos.dy, greaterThan(600.0));
+
       final firstCardSize = tester.getSize(find.byType(Card).first);
       expect(firstCardSize.width, lessThanOrEqualTo(900.0));
+
+      // Back button returns cleanly from Settings to the main shell
+      await tester.tap(find.byTooltip('Atgal'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('desktop_sidebar')), findsOneWidget);
     },
   );
 
