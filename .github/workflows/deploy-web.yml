@@ -45,6 +45,14 @@ jobs:
           sed -i 's/"short_name": ".*"/"short_name": "Kalvio Sąmata"/' web/manifest.json
           sed -i 's/"background_color": ".*"/"background_color": "#0F1216"/' web/manifest.json
           sed -i 's/"theme_color": ".*"/"theme_color": "#F59E0B"/' web/manifest.json
+          if [ -f assets/logo.png ]; then
+            cp assets/logo.png web/favicon.png
+            mkdir -p web/icons
+            cp assets/logo.png web/icons/Icon-192.png
+            cp assets/logo.png web/icons/Icon-512.png
+            cp assets/logo.png web/icons/Icon-maskable-192.png
+            cp assets/logo.png web/icons/Icon-maskable-512.png
+          fi
 
       - name: Install Flutter dependencies
         run: flutter pub get

@@ -33,6 +33,12 @@ jobs:
       - name: Install Flutter dependencies
         run: flutter pub get
 
+      - name: Generate Android adaptive launcher icons from assets/logo.png
+        run: |
+          mkdir -p windows/runner/resources
+          dart run flutter_launcher_icons
+          rm -rf windows
+
       - name: Analyze and test
         run: |
           flutter analyze --no-fatal-infos
@@ -126,15 +132,21 @@ jobs:
             [System.IO.File]::WriteAllText((Resolve-Path $runnerRc), $rc, $utf8NoBom)
           }
 
-          # Apply custom Kalvio Sąmata multi-size Windows icon
+          # Apply custom Kalvio Sąmata multi-size Windows icon (also regenerated via flutter_launcher_icons below)
           if (Test-Path "assets\icons\kalvio_samata.ico") {
             Copy-Item -Path "assets\icons\kalvio_samata.ico" -Destination "windows\runner\resources\app_icon.ico" -Force
-            Write-Host "Applied custom Kalvio Samata app_icon.ico"
+            Write-Host "Applied prebuilt Kalvio Samata app_icon.ico"
           }
 
       - name: Install Flutter dependencies
         shell: pwsh
         run: flutter pub get
+
+      - name: Generate Windows launcher icon (256px) from assets/logo.png
+        shell: pwsh
+        run: |
+          dart run flutter_launcher_icons
+          Get-Item "windows\runner\resources\app_icon.ico" | Select-Object FullName, Length
 
       - name: Build Windows Release (.exe)
         shell: pwsh

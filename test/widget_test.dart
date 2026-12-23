@@ -4507,6 +4507,35 @@ void main() {
       expect(find.byKey(const Key('gate_parts_schematic')), findsOneWidget);
     },
   );
+
+  test(
+    'PdfProposalService loads assets/logo.png and embeds it cleanly in proposal PDF',
+    () async {
+      final logo = await PdfProposalService.loadProposalLogo();
+      expect(logo, isNotNull);
+
+      final now = DateTime(2026, 12, 23);
+      final estimate = Estimate(
+        id: 'est_pdf_logo_1',
+        title: 'Dvivėriai vartai 4.0 x 1.8 m',
+        createdAt: now,
+        updatedAt: now,
+        metals: const [],
+        laborCost: 450.0,
+      );
+      final pdfBytes = await PdfProposalService.generateProposalPdf(
+        estimate: estimate,
+        settings: const AiSettings(businessName: 'Kalvio Sąmata Dirbtuvės'),
+        options: PdfProposalOptions(
+          includeAiPhoto: false,
+          includeBlueprint: false,
+          includePricing: true,
+          issueDate: now,
+        ),
+      );
+      expect(pdfBytes.length, greaterThan(10000));
+    },
+  );
 }
 
 class _PassThroughHttpOverrides extends HttpOverrides {}

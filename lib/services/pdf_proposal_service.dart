@@ -1,7 +1,8 @@
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show Uint8List, kIsWeb;
 import 'package:flutter/services.dart';
+import 'package:image/image.dart' as img;
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -62,6 +63,37 @@ class PdfProposalService {
 
   static pw.Font? _cachedRegularFont;
   static pw.Font? _cachedBoldFont;
+  static pw.MemoryImage? _cachedLogoImage;
+
+  /// Loads `assets/logo.png` as a cached crisp 256×256 [pw.MemoryImage]
+  /// for the commercial PDF proposal header.
+  static Future<pw.MemoryImage?> loadProposalLogo() async {
+    if (_cachedLogoImage != null) {
+      return _cachedLogoImage;
+    }
+    try {
+      final data = await rootBundle.load('assets/logo.png');
+      final rawBytes = data.buffer.asUint8List();
+      if (rawBytes.isEmpty) {
+        return null;
+      }
+      Uint8List finalBytes = rawBytes;
+      final decoded = img.decodeImage(rawBytes);
+      if (decoded != null && (decoded.width > 256 || decoded.height > 256)) {
+        final resized = img.copyResize(
+          decoded,
+          width: 256,
+          height: 256,
+          interpolation: img.Interpolation.average,
+        );
+        finalBytes = Uint8List.fromList(img.encodePng(resized));
+      }
+      _cachedLogoImage = pw.MemoryImage(finalBytes);
+      return _cachedLogoImage;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static Future<(pw.Font regular, pw.Font bold)> _loadLithuanianFonts() async {
     if (_cachedRegularFont != null && _cachedBoldFont != null) {
@@ -128,6 +160,7 @@ class PdfProposalService {
     required PdfProposalOptions options,
   }) async {
     final (regularFont, boldFont) = await _loadLithuanianFonts();
+    final logoImage = await loadProposalLogo();
     final now = options.issueDate ?? DateTime.now();
     final dateStr =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
@@ -198,28 +231,51 @@ class PdfProposalService {
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               crossAxisAlignment: pw.CrossAxisAlignment.center,
               children: [
-                pw.Column(
-                  crossAxisAlignment: pw.CrossAxisAlignment.start,
-                  children: [
-                    pw.Text(
-                      'KOMERCINIS PASIŪLYMAS',
-                      style: pw.TextStyle(
-                        color: PdfColors.white,
-                        fontSize: 18,
-                        fontWeight: pw.FontWeight.bold,
-                        letterSpacing: 0.6,
+                pw.Expanded(
+                  child: pw.Row(
+                    crossAxisAlignment: pw.CrossAxisAlignment.center,
+                    children: [
+                      if (logoImage != null) ...[
+                        pw.ClipRRect(
+                          horizontalRadius: 8,
+                          verticalRadius: 8,
+                          child: pw.Image(
+                            logoImage,
+                            width: 56,
+                            height: 56,
+                            fit: pw.BoxFit.cover,
+                          ),
+                        ),
+                        pw.SizedBox(width: 14),
+                      ],
+                      pw.Expanded(
+                        child: pw.Column(
+                          crossAxisAlignment: pw.CrossAxisAlignment.start,
+                          children: [
+                            pw.Text(
+                              'KOMERCINIS PASIŪLYMAS',
+                              style: pw.TextStyle(
+                                color: PdfColors.white,
+                                fontSize: 18,
+                                fontWeight: pw.FontWeight.bold,
+                                letterSpacing: 0.6,
+                              ),
+                            ),
+                            pw.SizedBox(height: 3),
+                            pw.Text(
+                              productTitle,
+                              style: const pw.TextStyle(
+                                color: PdfColor.fromInt(0xFFBAE6FD),
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    pw.SizedBox(height: 3),
-                    pw.Text(
-                      productTitle,
-                      style: const pw.TextStyle(
-                        color: PdfColor.fromInt(0xFFBAE6FD),
-                        fontSize: 11,
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
+                pw.SizedBox(width: 12),
                 pw.Column(
                   crossAxisAlignment: pw.CrossAxisAlignment.end,
                   children: [
